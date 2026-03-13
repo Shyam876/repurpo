@@ -16,7 +16,8 @@
 
 - Node.js 18+
 - PostgreSQL (local or [Neon](https://neon.tech) / [Supabase](https://supabase.com))
-- (Later) Redis, S3-compatible storage
+- Redis (for job queue; local or [Upstash](https://upstash.com))
+- S3-compatible storage (for uploads)
 
 ### Install
 
@@ -50,6 +51,16 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+### Job worker (optional)
+
+To process repurposing jobs (create project → upload → create job), run the BullMQ worker in a separate terminal. Requires `REDIS_URL` and `DATABASE_URL` in `.env`.
+
+```bash
+npm run worker
+```
+
+Keep this process running while using the app so jobs move from *queued* → *analyzing* → *completed*.
+
 ## Scripts
 
 | Command        | Description              |
@@ -57,6 +68,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run dev`  | Start Next.js (Turbopack)|
 | `npm run build`| Production build         |
 | `npm run start`| Start production server  |
+| `npm run worker` | Run job queue worker (needs Redis) |
 | `npm run lint` | Run ESLint               |
 | `npm run db:push`   | Push Prisma schema to DB |
 | `npm run db:migrate`| Create migration         |

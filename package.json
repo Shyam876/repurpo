@@ -10,14 +10,17 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "worker": "ts-node --project tsconfig.worker.json worker/job-worker.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.716.0",
+    "@aws-sdk/s3-request-presigner": "^3.716.0",
     "@auth/prisma-adapter": "^2.11.1",
     "@prisma/client": "^5.22.0",
     "bcryptjs": "^3.0.3",
-    "@aws-sdk/client-s3": "^3.716.0",
-    "@aws-sdk/s3-request-presigner": "^3.716.0",
+    "bullmq": "^5.34.7",
+    "ioredis": "^5.4.1",
     "next": "^14.2.0",
     "next-auth": "^5.0.0-beta.30",
     "react": "^18.2.0",
@@ -26,6 +29,8 @@
   "devDependencies": {
     "@types/bcryptjs": "^3.0.0",
     "@types/node": "^20.0.0",
+    "dotenv": "^16.4.5",
+    "ts-node": "^10.9.2",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "eslint": "^8.0.0",

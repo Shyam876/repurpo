@@ -67,7 +67,7 @@
 1. Load project by `params.id` and ensure `project.userId === session.user.id`; return 404 if not found or not owned.
 2. Ensure project has a source (e.g. `project.sourceStorageKey` set for uploads); return 400 if not ready for a job.
 3. Create a `Job` in Prisma:
-   - `projectId`, `status: "queued"`, `config: { platforms, outputTypes }`, `creditsReserved: 0`, `creditsDeducted: 0` (credits in Day 10).
+  - `projectId`, `status: "queued"`, `config: { platforms, outputTypes }`, `creditsReserved: 0`, `creditsDeducted: 0` (credits in Day 10).
 4. Enqueue to BullMQ: `jobsQueue.add("processJob", { jobId: job.id })`.
 5. Return JSON: `{ jobId: job.id }` (and optionally the full job).
 
@@ -150,14 +150,16 @@
 
 ## Suggested order to implement Day 4
 
-| # | Task | Notes |
-|---|------|--------|
-| 1 | Redis & BullMQ: install deps, env, `lib/queue.ts` | Required before API and worker. |
-| 2 | `POST /api/projects/[id]/job` | Create job, enqueue; validates project and body. |
-| 3 | Worker stub: `worker/job-worker.ts` | So jobs actually move from queued → analyzing → completed. |
-| 4 | `GET /api/jobs/[id]` | Needed for status page and polling. |
-| 5 | Project detail: job config form + redirect to job page | After upload, user can start a job. |
-| 6 | Job status page + polling | User sees "processing" then "completed". |
+
+| #   | Task                                                   | Notes                                                      |
+| --- | ------------------------------------------------------ | ---------------------------------------------------------- |
+| 1   | Redis & BullMQ: install deps, env, `lib/queue.ts`      | Required before API and worker.                            |
+| 2   | `POST /api/projects/[id]/job`                          | Create job, enqueue; validates project and body.           |
+| 3   | Worker stub: `worker/job-worker.ts`                    | So jobs actually move from queued → analyzing → completed. |
+| 4   | `GET /api/jobs/[id]`                                   | Needed for status page and polling.                        |
+| 5   | Project detail: job config form + redirect to job page | After upload, user can start a job.                        |
+| 6   | Job status page + polling                              | User sees "processing" then "completed".                   |
+
 
 ---
 
@@ -166,3 +168,4 @@
 - Roadmap: [ROADMAP_14_DAYS.md](./ROADMAP_14_DAYS.md) (Day 4 — Job creation & queue).
 - Build spec: [BUILD_SPEC.md](./BUILD_SPEC.md) (Project and job management, workers).
 - MVP scope: [MVP_1.0_SCOPE_REFERENCE.md](./MVP_1.0_SCOPE_REFERENCE.md).
+

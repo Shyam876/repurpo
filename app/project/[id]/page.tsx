@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { notFound } from "next/navigation";
 import { ProjectTitleField } from "./ProjectTitleField";
 import { UploadSection } from "./UploadSection";
+import { JobConfigForm } from "./JobConfigForm";
 
 export default async function ProjectPage({
   params,
@@ -49,6 +50,10 @@ export default async function ProjectPage({
         hasSource={Boolean(project.sourceStorageKey)}
         sourceStorageKey={project.sourceStorageKey}
       />
+
+      {project.sourceStorageKey && (
+        <JobConfigForm projectId={project.id} />
+      )}
 
       <div className="mt-8 text-sm text-zinc-500">
         <a href="/dashboard" className="underline hover:text-zinc-300">
