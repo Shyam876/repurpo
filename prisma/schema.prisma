@@ -1,0 +1,135 @@
+// Repurpo — MVP schema
+// See docs/BUILD_SPEC.md and docs/ARCHITECTURE.md
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// NextAuth.js / Auth.js Prisma adapter models (see https://authjs.dev/reference/adapter/prisma)
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  image         String?
+  emailVerified DateTime?
+  passwordHash  String?   // bcrypt hash for credentials sign-in (null for OAuth-only users)
+  creditBalance Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+  projects      Project[]
+  creditLedger  CreditLedger[]
+}
+
+model Project {
+  id                String   @id @default(cuid())
+  userId            String
+  title             String?
+  sourceType        String   // "upload" | "url"
+  sourceUrl         String?  // when sourceType is "url"
+  sourceStorageKey  String?  // S3 key when sourceType is "upload"
+  durationSeconds   Int?
+  status            String   @default("draft") // draft | processing | ready | failed
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobs Job[]
+
+  @@index([userId])
+}
+
+model Job {
+  id              String   @id @default(cuid())
+  projectId       String
+  status          String   @default("queued") // queued | analyzing | generating | completed | failed
+  config          Json     // { platforms: string[], outputTypes: string[] }
+  creditsReserved Int      @default(0)
+  creditsDeducted Int      @default(0)
+  errorMessage    String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  project Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  outputs JobOutput[]
+
+  @@index([projectId])
+}
+
+model JobOutput {
+  id               String   @id @default(cuid())
+  jobId            String
+  outputType       String   // transcript | copy | captions | clips | thumbnails | posters | edit_suggestions
+  platform         String   @default("") // "" when not per-platform
+  payload          Json     // refs, text, S3 keys, etc.
+  userEditedPayload Json?   // user overrides
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, outputType, platform])
+  @@index([jobId])
+}
+
+model CreditLedger {
+  id            String   @id @default(cuid())
+  userId        String
+  amount        Int      // positive = credit, negative = debit
+  reason        String   // purchase | job_deduction | refund | bonus
+  referenceType String?  // job | purchase
+  referenceId   String?
+  createdAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
