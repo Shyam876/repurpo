@@ -12,6 +12,16 @@ type JobStatus = {
   completedAt?: string | null;
 };
 
+type TranscriptSegment = { start: number; end: number; text: string };
+type ChapterItem = { start: number; end: number; title: string; summary?: string };
+type MomentItem = { start: number; end: number; type?: string; label?: string; reason?: string };
+
+type JobOutputs = {
+  transcript?: { segments: TranscriptSegment[] };
+  analysis_chapters?: { chapters: ChapterItem[] };
+  analysis_moments?: { moments: MomentItem[] };
+};
+
 type Props = {
   initialJob: JobStatus;
 };
@@ -19,6 +29,7 @@ type Props = {
 export function StatusClient({ initialJob }: Props) {
   const router = useRouter();
   const [job, setJob] = useState<JobStatus>(initialJob);
+  const [outputs, setOutputs] = useState<JobOutputs | null>(null);
   const [isPolling, setIsPolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,6 +68,26 @@ export function StatusClient({ initialJob }: Props) {
 
     return () => clearInterval(interval);
   }, [job.id, job.status, router]);
+
+  useEffect(() => {
+    if (job.status !== "completed") return;
+    let cancelled = false;
+    fetch(`/api/jobs/${job.id}/outputs`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setOutputs(data as JobOutputs);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [job.id, job.status]);
+
+  function formatTime(seconds: number): string {
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return `${m}:${s.toString().padStart(2, "0")}`;
+  }
 
   const friendlyStatus =
     job.status === "queued"
@@ -126,10 +157,78 @@ export function StatusClient({ initialJob }: Props) {
         </div>
       </dl>
 
+      {job.status === "completed" && (
+        <div className="mt-4 space-y-4">
+          {outputs === null ? (
+            <p className="text-sm text-zinc-500">Loading outputs…</p>
+          ) : outputs?.transcript?.segments?.length ||
+            outputs?.analysis_chapters?.chapters?.length ||
+            outputs?.analysis_moments?.moments?.length ? (
+            <>
+              {outputs.transcript?.segments?.length ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Transcript</h3>
+                  <div className="mt-2 max-h-48 overflow-y-auto rounded border border-zinc-700 bg-zinc-900/50 p-3 text-sm text-zinc-300">
+                    {outputs.transcript.segments.map((s, i) => (
+                      <span key={i}>
+                        {s.text}{" "}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {outputs.analysis_chapters?.chapters?.length ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Chapters</h3>
+                  <ul className="mt-2 space-y-1.5 text-sm text-zinc-400">
+                    {outputs.analysis_chapters.chapters.map((c, i) => (
+                      <li key={i} className="rounded border border-zinc-700/80 bg-zinc-900/50 px-3 py-2">
+                        <span className="font-medium text-zinc-200">{c.title}</span>
+                        {c.summary ? <p className="mt-1 text-zinc-500">{c.summary}</p> : null}
+                        <p className="mt-0.5 text-xs text-zinc-500">
+                          {formatTime(c.start)} – {formatTime(c.end)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {outputs.analysis_moments?.moments?.length ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Highlight moments</h3>
+                  <ul className="mt-2 space-y-1.5 text-sm text-zinc-400">
+                    {outputs.analysis_moments.moments.map((m, i) => (
+                      <li key={i} className="rounded border border-zinc-700/80 bg-zinc-900/50 px-3 py-2">
+                        <span className="font-medium text-zinc-200">{m.label ?? m.type ?? "Moment"}</span>
+                        {m.reason ? <p className="mt-1 text-zinc-500">{m.reason}</p> : null}
+                        <p className="mt-0.5 text-xs text-zinc-500">
+                          {formatTime(m.start)} – {formatTime(m.end)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <p className="text-sm text-zinc-500">
+              No transcript or analysis outputs yet. If this job just completed, wait a moment and refresh.
+            </p>
+          )}
+        </div>
+      )}
+
       {job.status === "failed" && job.errorMessage && (
-        <p className="mt-4 text-sm text-red-500 dark:text-red-400">
-          {job.errorMessage}
-        </p>
+        <div className="mt-4 space-y-2">
+          <p className="text-sm text-red-500 dark:text-red-400">
+            {job.errorMessage}
+          </p>
+          {job.errorMessage.includes("no audio") && (
+            <p className="text-sm text-zinc-500">
+              Tip: Use a video that has an audio track (e.g. voice or music). Screen recordings without sound won’t produce a transcript.
+            </p>
+          )}
+        </div>
       )}
       {error && (
         <p className="mt-4 text-sm text-red-500 dark:text-red-400">{error}</p>

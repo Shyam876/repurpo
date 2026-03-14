@@ -107,9 +107,9 @@ model Job {
 model JobOutput {
   id               String   @id @default(cuid())
   jobId            String
-  outputType       String   // transcript | copy | captions | clips | thumbnails | posters | edit_suggestions
-  platform         String   @default("") // "" when not per-platform
-  payload          Json     // refs, text, S3 keys, etc.
+  outputType       String   // transcript | analysis_chapters | analysis_moments | copy | captions | clips | thumbnails | posters | edit_suggestions (see lib/job-output-types.ts)
+  platform         String   @default("") // "" when not per-platform; use for upsert key with outputType
+  payload          Json     // shape per outputType (see lib/job-output-types.ts)
   userEditedPayload Json?   // user overrides
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt

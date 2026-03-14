@@ -6,11 +6,23 @@ type JobPayload = {
 
 const redisUrl = process.env.REDIS_URL;
 
+/** Retries: 3 attempts with exponential backoff for transient failures (e.g. network, rate limits). */
+const DEFAULT_JOB_OPTIONS = {
+  attempts: 3,
+  backoff: {
+    type: "exponential" as const,
+    delay: 2000,
+  },
+  removeOnComplete: { count: 500 },
+  removeOnFail: { count: 1000 },
+};
+
 export const jobsQueue = redisUrl
   ? new Queue<JobPayload>("jobs", {
       connection: {
         url: redisUrl,
       },
+      defaultJobOptions: DEFAULT_JOB_OPTIONS,
     })
   : null;
 
