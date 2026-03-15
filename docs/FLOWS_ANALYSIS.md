@@ -40,10 +40,10 @@ Analysis of all user and system flows built so far, and what’s missing or inco
 |------|-------------|--------|
 | Request presigned URL | ✅ | `POST /api/projects/[id]/upload-url` (fileName, contentType) |
 | Client upload to S3 | ✅ | `UploadSection`: PUT to presigned URL |
-| Persist key on project | ✅ | upload-url route sets `sourceStorageKey` and `sourceType: "upload"` when **requesting** the URL |
+| Confirm upload | ✅ | `POST /api/projects/[id]/upload-complete` with `storageKey` — verifies object in S3, then sets `sourceStorageKey` and `sourceType: "upload"` |
 | Content-type check | ✅ | Only `video/*` accepted |
 
-**Gap (known limitation):** `sourceStorageKey` is set when the URL is requested, not when the client finishes the PUT. If the user never uploads or the PUT fails, the project can point at an empty or missing object; the next job will fail at ingest. Acceptable for MVP; later: optional “confirm upload” callback after PUT.
+**Note:** `sourceStorageKey` is set only after the client calls upload-complete (post-PUT). Upload-complete verifies the file in S3 before setting the key.
 
 ---
 
@@ -70,10 +70,13 @@ Analysis of all user and system flows built so far, and what’s missing or inco
 | Analysis | ✅ | Transcript | JobOutput analysis_chapters, analysis_moments |
 | Copy | ✅ (if outputTypes includes copy) | Transcript, chapters, config.platforms | JobOutput copy per platform |
 | Captions | ✅ (if outputTypes includes captions) | Transcript | JobOutput captions, S3 main.srt |
-| Clips | ✅ (if outputTypes includes clips) | Transcript, chapters, moments, source video | JobOutput clips (video + SRT per clip) |
-| Mark completed | ✅ | — | Job.status = completed, completedAt |
+| Clips | ✅ (if outputTypes includes clips) | Transcript, chapters, moments, source video | JobOutput clips (video + SRT per clip; 10–30s, optional zoom) |
+| Thumbnails | ✅ (if outputTypes includes thumbnails) | Copy, source video, key frame | JobOutput thumbnails (Sharp or fal.ai) |
+| Posters | ✅ (if outputTypes includes posters) | Copy, source video, key frame | JobOutput posters (Sharp or fal.ai) |
+| Edit suggestions | ❌ | — | Not implemented (Day 9) |
+| Mark completed | ✅ | — | Job.status = completed, completedAt; Project.status = ready |
 
-**Status transitions:** Worker sets `analyzing` at start, then `generating` before copy/captions/clips, then `completed` (or `failed`) at end.
+**Status transitions:** Worker sets `analyzing` at start, then `generating` before copy/captions/clips/thumbnails/posters, then `completed` (or `failed`) at end.
 
 ---
 
@@ -90,6 +93,8 @@ Analysis of all user and system flows built so far, and what’s missing or inco
 | Display copy | ✅ | StatusClient shows copy per platform |
 | Display captions (or download SRT) | ✅ | StatusClient shows Download SRT link |
 | Display clips (video/SRT links) | ✅ | StatusClient shows clips with video and SRT links |
+| Display thumbnails (images + download) | ✅ | StatusClient |
+| Display posters (images + download) | ✅ | StatusClient |
 
 **Fixed:** StatusClient now shows copy, captions SRT link, and clips with video/SRT links.
 
@@ -108,7 +113,7 @@ Analysis of all user and system flows built so far, and what’s missing or inco
 | GET /api/jobs/[id] | ✅ | StatusClient (polling) |
 | GET /api/jobs/[id]/outputs | ✅ | StatusClient (when completed) |
 
-Not in scope yet (per roadmap): GET /api/me, PATCH /api/jobs/[id]/outputs/[type], GET /api/jobs/[id]/export, credits APIs.
+Not in scope yet (per roadmap): GET /api/me, PATCH /api/jobs/[id]/outputs/[type], GET /api/jobs/[id]/export, credits APIs. See [FLOWS_AUDIT.md](./FLOWS_AUDIT.md) for a full gap list.
 
 ---
 
@@ -134,7 +139,7 @@ Not in scope yet (per roadmap): GET /api/me, PATCH /api/jobs/[id]/outputs/[type]
 
 4. **Worker status "generating"** — Fixed. Worker sets status to `generating` before copy/captions/clips.
 
-5. **Upload timing** — Documented only. `sourceStorageKey` is set when requesting the URL; confirm-upload can be added later.
+5. **Upload timing** — Fixed. `sourceStorageKey` is set only in upload-complete after S3 verification.
 
 ---
 
@@ -158,8 +163,8 @@ User → Login/Signup → Dashboard
          → GET /api/jobs/[id]/outputs → Show transcript, chapters, moments, copy, captions, clips, thumbnails, posters
 
 Worker: dequeue jobId
-  → analyzing → Ingest → Transcription → Analysis → generating → Copy → Captions → Clips
-  → Mark job completed
+  → analyzing → Ingest → Transcription → Analysis → generating → Copy → Captions → Clips → Thumbnails → Posters
+  → Mark job completed (and project status = ready)
 ```
 
 ---

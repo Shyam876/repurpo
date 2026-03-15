@@ -16,14 +16,17 @@ function getFfmpegPath(): string {
  * Extract a single frame from the source video to an image file.
  * Uses first frame if timeSeconds is 0 or omitted; otherwise seeks to that time.
  * Writes PNG to outputPath. Caller must delete the file when done.
+ * Use maxWidth for faster extraction (e.g. 640 for analysis); omit for original resolution.
  */
 export async function extractFrame(options: {
   sourcePath: string;
   /** Time in seconds; default 0 (first frame). Use e.g. 10% of duration for a "key" frame. */
   timeSeconds?: number;
   outputPath: string;
+  /** If set, scale frame to this width (height auto) for faster extraction; omit for full resolution. */
+  maxWidth?: number;
 }): Promise<void> {
-  const { sourcePath, timeSeconds = 0, outputPath } = options;
+  const { sourcePath, timeSeconds = 0, outputPath, maxWidth } = options;
   const ffmpegPath = getFfmpegPath();
 
   // -ss before -i for fast seek; -vframes 1 to get one frame; -q:v 2 for good quality PNG
@@ -35,10 +38,11 @@ export async function extractFrame(options: {
     sourcePath,
     "-vframes",
     "1",
-    "-q:v",
-    "2",
-    outputPath,
   ];
+  if (maxWidth != null && maxWidth > 0) {
+    args.push("-vf", `scale=${maxWidth}:-1`);
+  }
+  args.push("-q:v", "2", outputPath);
 
   try {
     await execFileAsync(ffmpegPath, args, {

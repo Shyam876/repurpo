@@ -2,10 +2,23 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
 import { jobsQueue, JOB_NAME_PROCESS, redisHostForLog } from "@/lib/queue";
+import {
+  THUMBNAIL_STYLE_IDS,
+  DEFAULT_THUMBNAIL_STYLE,
+  type ThumbnailStyleId,
+} from "@/lib/thumbnails/styles";
+
+const ALLOWED_THUMBNAIL_ROLES = ["foreground", "background", "primary"] as const;
+/** Max user-selected frames for thumbnails (foreground + background + primary combined). */
+const MAX_THUMBNAIL_FRAME_SELECTIONS = 8;
 
 type CreateJobBody = {
   platforms?: string[];
   outputTypes?: string[];
+  /** Thumbnail/poster visual style (Priority 2). Defaults to professional when thumbnails/posters requested. */
+  thumbnailStyle?: string;
+  /** User-selected frames for thumbnails/posters: send timeSeconds + role; worker will extract full-res and upload to S3 at job start. */
+  thumbnailFrames?: Array<{ timeSeconds: number; role: string }>;
 };
 
 const ALLOWED_PLATFORMS = [
@@ -51,6 +64,16 @@ export async function POST(
   const outputTypes = Array.isArray(body.outputTypes)
     ? body.outputTypes.map(String).filter(Boolean)
     : [];
+  const wantsThumbnailsOrPosters =
+    outputTypes.includes("thumbnails") || outputTypes.includes("posters");
+  const rawStyle = typeof body.thumbnailStyle === "string" ? body.thumbnailStyle.trim() : undefined;
+  const thumbnailStyle = rawStyle
+    ? THUMBNAIL_STYLE_IDS.includes(rawStyle as ThumbnailStyleId)
+      ? rawStyle
+      : DEFAULT_THUMBNAIL_STYLE
+    : wantsThumbnailsOrPosters
+      ? DEFAULT_THUMBNAIL_STYLE
+      : undefined;
 
   const invalidPlatforms = platforms.filter(
     (p) => !ALLOWED_PLATFORMS.includes(p as (typeof ALLOWED_PLATFORMS)[number])
@@ -104,14 +127,52 @@ export async function POST(
     );
   }
 
+  const projectId = params.id;
+  const existingFrames = Array.isArray(project.candidateFrames)
+    ? (project.candidateFrames as { timeSeconds: number }[])
+    : [];
+  const validTimes = new Set(existingFrames.map((f) => f.timeSeconds));
+
+  let thumbnailFrames: Array<{ timeSeconds: number; role: string }> | undefined;
+  if (Array.isArray(body.thumbnailFrames) && body.thumbnailFrames.length > 0) {
+    if (body.thumbnailFrames.length > MAX_THUMBNAIL_FRAME_SELECTIONS) {
+      return NextResponse.json(
+        { error: `At most ${MAX_THUMBNAIL_FRAME_SELECTIONS} frames can be selected for thumbnails.` },
+        { status: 400 }
+      );
+    }
+    thumbnailFrames = body.thumbnailFrames
+      .filter(
+        (f) =>
+          typeof f.timeSeconds === "number" &&
+          Number.isFinite(f.timeSeconds) &&
+          f.timeSeconds >= 0 &&
+          validTimes.has(f.timeSeconds) &&
+          typeof f.role === "string" &&
+          ALLOWED_THUMBNAIL_ROLES.includes(f.role as (typeof ALLOWED_THUMBNAIL_ROLES)[number])
+      )
+      .map((f) => ({ timeSeconds: f.timeSeconds, role: f.role }));
+    if (thumbnailFrames.length === 0) thumbnailFrames = undefined;
+  }
+
+  const jobConfig: {
+    platforms: string[];
+    outputTypes: string[];
+    thumbnailStyle?: string;
+    thumbnailFrames?: Array<{ timeSeconds: number; role: string }>;
+  } = { platforms, outputTypes };
+  if (thumbnailStyle) {
+    jobConfig.thumbnailStyle = thumbnailStyle;
+  }
+  if (thumbnailFrames?.length) {
+    jobConfig.thumbnailFrames = thumbnailFrames;
+  }
+
   const job = await prisma.job.create({
     data: {
       projectId: project.id,
       status: "queued",
-      config: {
-        platforms,
-        outputTypes,
-      },
+      config: jobConfig,
       creditsReserved: 0,
       creditsDeducted: 0,
     },

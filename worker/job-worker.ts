@@ -3,8 +3,14 @@
  * Run with: npm run worker (requires REDIS_URL, DATABASE_URL, S3_* in .env).
  * Requires ffprobe (FFmpeg) on PATH for ingest.
  * Copy stage requires ANTHROPIC_API_KEY or OPENAI_API_KEY per ANALYSIS_PROVIDER.
+ *
+ * Loads .env from project root so the worker gets the same env even when started
+ * with a different cwd (e.g. process managers or deploy scripts).
  */
-import "dotenv/config";
+import path from "path";
+import dotenv from "dotenv";
+
+dotenv.config({ path: path.resolve(__dirname, "..", ".env") });
 
 // Log immediately so the user sees output when they run: npm run worker
 console.log("[repurpo worker] Starting...");
@@ -17,9 +23,13 @@ import { runAnalysisStage } from "./stages/analysis";
 import { runCopyStage } from "./stages/copy";
 import { runCaptionsStage } from "./stages/captions";
 import { runClipsStage } from "./stages/clips";
+import { runResolveThumbnailFramesStage } from "./stages/resolve-thumbnail-frames";
 import { runThumbnailsStage } from "./stages/thumbnails";
 import { runPostersStage } from "./stages/posters";
+import { runPrepareFramesStage } from "./stages/prepare-frames";
 import { OUTPUT_TYPE_TRANSCRIPT, PLATFORM_JOB_LEVEL } from "../lib/job-output-types";
+import { JOB_NAME_PREPARE_FRAMES } from "../lib/queue";
+import { userFacingStorageErrorMessage } from "../lib/storage";
 
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) {
@@ -43,10 +53,44 @@ async function hasTranscript(jobId: string): Promise<boolean> {
 
 const QUEUE_NAME = "jobs";
 
-const worker = new Worker<{ jobId: string }>(
+const worker = new Worker<{ jobId?: string; projectId?: string; append?: boolean }>(
   QUEUE_NAME,
   async (job) => {
-    const { jobId } = job.data;
+    if (job.name === JOB_NAME_PREPARE_FRAMES) {
+      const projectId = job.data.projectId;
+      if (!projectId) throw new Error("PrepareFrames job missing projectId");
+      const append = Boolean(job.data.append);
+      const maxAttempts = 5;
+      let lastErr: Error | null = null;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          console.log(`[prepareFrames] Project ${projectId} — attempt ${attempt}/${maxAttempts}${append ? " (append)" : ""}`);
+          await runPrepareFramesStage(projectId, { append });
+          console.log(`[prepareFrames] Project ${projectId} — done`);
+          return;
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+          console.warn(`[prepareFrames] Project ${projectId} attempt ${attempt} failed:`, lastErr.message);
+          if (attempt === maxAttempts) {
+            console.error(`[prepareFrames] Project ${projectId} failed after ${maxAttempts} attempts:`, lastErr);
+            const message = userFacingStorageErrorMessage(lastErr).slice(0, 500);
+            await prisma.project.update({
+              where: { id: projectId },
+              data: {
+                candidateFramesStatus: "failed",
+                candidateFramesError: message,
+                candidateFramesProgress: null,
+                candidateFramesStep: null,
+              },
+            });
+            throw lastErr;
+          }
+        }
+      }
+      return;
+    }
+
+    const jobId = job.data.jobId;
     console.log(`[${jobId}] Job received, starting pipeline...`);
     if (!jobId) {
       throw new Error("Job data missing jobId");
@@ -85,6 +129,9 @@ const worker = new Worker<{ jobId: string }>(
       await runClipsStage(jobId);
       console.log(`[${jobId}] Clips saved to JobOutput (if requested)`);
 
+      await runResolveThumbnailFramesStage(jobId);
+      console.log(`[${jobId}] Thumbnail frames resolved (if requested)`);
+
       await runThumbnailsStage(jobId);
       console.log(`[${jobId}] Thumbnails saved to JobOutput (if requested)`);
 
@@ -112,13 +159,13 @@ const worker = new Worker<{ jobId: string }>(
       });
       console.log(`[${jobId}] Job completed`);
     } catch (err) {
-      const message =
-        (err instanceof Error ? err.message : String(err)) || "Unknown error";
+      console.error(`[${jobId}] Pipeline failed:`, err);
+      const message = userFacingStorageErrorMessage(err).slice(0, 1000);
       const jobRecord = await prisma.job.update({
         where: { id: jobId },
         data: {
           status: "failed",
-          errorMessage: message.slice(0, 1000),
+          errorMessage: message,
         },
         select: { projectId: true },
       });
@@ -152,13 +199,15 @@ worker.on("completed", (job) => {
 
 worker.on("failed", (job, err) => {
   console.error(`Job ${job?.id} failed:`, err?.message);
+  if (job?.name === JOB_NAME_PREPARE_FRAMES) return;
   if (job?.data?.jobId) {
+    const message = err != null ? userFacingStorageErrorMessage(err) : "Worker error";
     prisma.job
       .update({
         where: { id: job.data.jobId },
         data: {
           status: "failed",
-          errorMessage: err?.message ?? "Worker error",
+          errorMessage: message.slice(0, 1000),
         },
       })
       .catch((e) => console.error("Failed to update job status:", e));

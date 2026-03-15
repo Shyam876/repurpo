@@ -11,13 +11,16 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
-    "worker": "ts-node --project tsconfig.worker.json worker/job-worker.ts"
+    "worker": "ts-node --project tsconfig.worker.json worker/job-worker.ts",
+    "s3-get-object": "ts-node --project tsconfig.worker.json -r dotenv/config worker/s3-get-object.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.32.1",
     "@auth/prisma-adapter": "^2.11.1",
     "@aws-sdk/client-s3": "^3.716.0",
     "@aws-sdk/s3-request-presigner": "^3.716.0",
+    "@fal-ai/client": "^1.9.4",
+    "@google/genai": "^1.45.0",
     "@prisma/client": "^5.22.0",
     "bcryptjs": "^3.0.3",
     "bullmq": "^5.34.7",

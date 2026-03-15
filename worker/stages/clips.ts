@@ -6,7 +6,8 @@ import { mkdtemp, rm, unlink } from "fs/promises";
 import path from "path";
 import os from "os";
 import { prisma } from "../../lib/db";
-import { downloadToFile, uploadFile, uploadBuffer } from "../../lib/storage";
+import { getProjectVideoPath } from "../../lib/video-cache";
+import { uploadFile, uploadBuffer } from "../../lib/storage";
 import { buildClipSpecs } from "../../lib/clips/specs";
 import type { ClipSpec } from "../../lib/clips/specs";
 import { renderClip, type ClipAspectRatio } from "../../lib/clips/ffmpeg";
@@ -138,9 +139,8 @@ export async function runClipsStage(jobId: string): Promise<void> {
   let tempDir: string | null = null;
 
   try {
+    const videoPath = await getProjectVideoPath(project.id, storageKey);
     tempDir = await mkdtemp(path.join(os.tmpdir(), "repurpo-clips-"));
-    const videoPath = path.join(tempDir, path.basename(storageKey) || "source");
-    await downloadToFile({ key: storageKey, destinationPath: videoPath });
 
     const clipItems: ClipItem[] = [];
 

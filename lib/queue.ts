@@ -1,8 +1,8 @@
 import { Queue } from "bullmq";
 
-type JobPayload = {
-  jobId: string;
-};
+type JobPayload =
+  | { jobId: string }
+  | { projectId: string; append?: boolean };
 
 const redisUrl = process.env.REDIS_URL;
 
@@ -48,5 +48,6 @@ if (process.env.NODE_ENV !== "test") {
 }
 
 export const JOB_NAME_PROCESS = "processJob";
+export const JOB_NAME_PREPARE_FRAMES = "prepareFrames";
 export { redisHostForLog };
 

@@ -6,7 +6,7 @@ import { mkdtemp, rm, unlink } from "fs/promises";
 import path from "path";
 import os from "os";
 import { prisma } from "../../lib/db";
-import { downloadToFile } from "../../lib/storage";
+import { getProjectVideoPath } from "../../lib/video-cache";
 import { getTranscriptionProvider } from "../../lib/transcription";
 import { extractAudioForTranscription } from "./audio";
 import {
@@ -41,9 +41,8 @@ export async function runTranscriptionStage(jobId: string): Promise<void> {
   let tempDir: string | null = null;
 
   try {
+    const videoPath = await getProjectVideoPath(project.id, storageKey);
     tempDir = await mkdtemp(path.join(os.tmpdir(), "repurpo-transcribe-"));
-    const videoPath = path.join(tempDir, path.basename(storageKey) || "video");
-    await downloadToFile({ key: storageKey, destinationPath: videoPath });
 
     const { audioPath } = await extractAudioForTranscription(videoPath);
 

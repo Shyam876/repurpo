@@ -60,6 +60,13 @@ export async function POST(
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
+  if (project.sourceStorageKey) {
+    return NextResponse.json(
+      { error: "This project already has a video. One video per project." },
+      { status: 409 }
+    );
+  }
+
   const safeFileName = fileName.replace(/[^a-zA-Z0-9_.-]/g, "_");
   const key = `${project.id}/upload/${safeFileName}`;
 

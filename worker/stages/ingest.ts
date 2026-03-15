@@ -4,11 +4,8 @@
  */
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { mkdtemp, rm } from "fs/promises";
-import path from "path";
-import os from "os";
 import { prisma } from "../../lib/db";
-import { downloadToFile } from "../../lib/storage";
+import { getProjectVideoPath } from "../../lib/video-cache";
 
 const execFileAsync = promisify(execFile);
 
@@ -89,19 +86,15 @@ export async function runIngestStage(jobId: string): Promise<IngestMetadata> {
   }
 
   let videoPath: string;
-  let tempDir: string | null = null;
+
+  if (storageKey) {
+    videoPath = await getProjectVideoPath(project.id, storageKey);
+  } else {
+    // URL-based: for MVP we don't support downloading from URL yet
+    throw new Error("URL-based project source not yet supported in ingest");
+  }
 
   try {
-    if (storageKey) {
-      // Download from S3 to a temp file
-      tempDir = await mkdtemp(path.join(os.tmpdir(), "repurpo-ingest-"));
-      videoPath = path.join(tempDir, path.basename(storageKey) || "video");
-      await downloadToFile({ key: storageKey, destinationPath: videoPath });
-    } else {
-      // URL-based: for MVP we don't support downloading from URL yet; could use fetch + write
-      throw new Error("URL-based project source not yet supported in ingest");
-    }
-
     const durationSeconds = await getVideoDurationSeconds(videoPath);
     const durationRounded = Math.round(durationSeconds);
 
@@ -115,12 +108,6 @@ export async function runIngestStage(jobId: string): Promise<IngestMetadata> {
 
     return { durationSeconds: durationRounded };
   } finally {
-    if (tempDir) {
-      try {
-        await rm(tempDir, { recursive: true, force: true });
-      } catch (e) {
-        console.warn("Ingest: failed to remove temp dir", tempDir, e);
-      }
-    }
+    /* Video is in persistent cache; nothing to clean up */
   }
 }

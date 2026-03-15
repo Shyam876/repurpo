@@ -114,7 +114,8 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
       <h2 className="text-lg font-semibold text-zinc-100">Source video</h2>
       {hasSource ? (
         <p className="mt-2 text-sm text-zinc-400">
-          A video has already been uploaded for this project.
+          A video has already been uploaded for this project. One video per
+          project; to use a different video, create a new project.
           {sourceStorageKey && (
             <span className="block text-xs text-zinc-600">
               Storage key: {sourceStorageKey}

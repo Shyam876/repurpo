@@ -41,8 +41,8 @@ function buildTranscriptText(transcript: TranscriptPayload): string {
 
 const SYSTEM_PROMPT = `You are a video content analyst. Given a transcript with timestamps (in seconds), you produce two structured outputs:
 
-1. **Chapters**: Logical sections of the video. Each chapter has start (seconds), end (seconds), title (short), and optional summary (1-2 sentences).
-2. **Moments**: Highlight/clip-worthy moments (hooks, key insights, punchlines, calls-to-action). Each has start, end, optional type (e.g. "hook", "insight", "story", "cta"), optional label (short title), optional reason (why it's a good moment).
+1. **Chapters**: Logical sections of the video. Each chapter has start (seconds), end (seconds), title (short), and optional summary (1-2 sentences). Prefer segments at least 10 seconds long so they can form engaging clips.
+2. **Moments**: Highlight/clip-worthy moments (hooks, key insights, punchlines, calls-to-action). Each has start, end, optional type (e.g. "hook", "insight", "story", "cta"), optional label (short title), optional reason (why it's a good moment). Each moment should be at least 10 seconds long when possible (end - start >= 10) so clips stay engaging; avoid very short 2–5 second fragments.
 
 Respond with a single JSON object only, no markdown or explanation, with exactly two keys: "chapters" and "moments". All times must be numbers in seconds. Example shape:
 {"chapters":[{"start":0,"end":120,"title":"Intro","summary":"..."}],"moments":[{"start":45,"end":60,"type":"hook","label":"Opening hook","reason":"Strong attention grab"}]}`;

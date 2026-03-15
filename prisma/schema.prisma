@@ -76,8 +76,13 @@ model Project {
   sourceStorageKey  String?  // S3 key when sourceType is "upload"
   durationSeconds   Int?
   status            String   @default("draft") // draft | processing | ready | failed
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  candidateFrames         Json?    // [{ timeSeconds, sharpnessScore? }] set by prepare-frames after upload
+  candidateFramesStatus   String?  // pending | ready | failed (null = not started)
+  candidateFramesError    String? @db.Text // set when prepare-frames fails after retries
+  candidateFramesProgress Int?    // 0–100 during prepare-frames (for progress bar)
+  candidateFramesStep     String? // human-readable step label during prepare-frames
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   user User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   jobs Job[]

@@ -3,6 +3,7 @@ import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
 import { s3 } from "@/lib/storage";
+import { jobsQueue, JOB_NAME_PREPARE_FRAMES } from "@/lib/queue";
 
 const BUCKET = process.env.S3_BUCKET;
 
@@ -55,6 +56,13 @@ export async function POST(
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
+  if (project.sourceStorageKey) {
+    return NextResponse.json(
+      { error: "This project already has a video. One video per project." },
+      { status: 409 }
+    );
+  }
+
   if (!BUCKET) {
     return NextResponse.json(
       { error: "S3 is not configured" },
@@ -87,13 +95,26 @@ export async function POST(
     );
   }
 
+  const queueEnabled = Boolean(jobsQueue);
   await prisma.project.update({
     where: { id: project.id },
     data: {
       sourceType: "upload",
       sourceStorageKey: storageKey,
+      candidateFramesStatus: queueEnabled ? "pending" : "failed",
+      candidateFramesError: queueEnabled
+        ? null
+        : "Job queue not configured. Frames cannot be prepared.",
+      candidateFramesProgress: queueEnabled ? 0 : null,
+      candidateFramesStep: queueEnabled ? "Starting…" : null,
     },
   });
+
+  if (jobsQueue) {
+    jobsQueue
+      .add(JOB_NAME_PREPARE_FRAMES, { projectId: project.id })
+      .catch((e) => console.error("Failed to enqueue prepareFrames:", e));
+  }
 
   return NextResponse.json(
     { ok: true, sourceStorageKey: storageKey },
