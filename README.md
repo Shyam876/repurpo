@@ -53,13 +53,18 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ### Job worker (optional)
 
-To process repurposing jobs (create project → upload → create job), run the BullMQ worker in a separate terminal. Requires `REDIS_URL` and `DATABASE_URL` in `.env`.
+To process repurposing jobs (create project → upload → create job), run the BullMQ worker in a separate terminal. Requires in `.env`:
+
+- `REDIS_URL`, `DATABASE_URL`
+- S3 vars (`S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, etc.) for uploads and outputs
+- FFmpeg on PATH (or `FFMPEG_PATH` / `FFPROBE_PATH`) for ingest and clips
+- Transcription and analysis API keys per your chosen providers (see `.env.example`)
 
 ```bash
 npm run worker
 ```
 
-Keep this process running while using the app so jobs move from *queued* → *analyzing* → *completed*.
+Keep this process running while using the app so jobs move from *queued* → *analyzing* → *generating* → *completed*.
 
 ## Scripts
 

@@ -1,7 +1,6 @@
-import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { PutObjectCommand } from "@aws-sdk/client-s3";
-import { createWriteStream } from "fs";
+import { createReadStream, createWriteStream } from "fs";
 import { pipeline } from "stream/promises";
 import { Readable } from "stream";
 
@@ -51,6 +50,34 @@ export async function getUploadUrl(options: {
         expiresIn: options.expiresInSeconds ?? 15 * 60, // 15 minutes
       }),
     { label: "S3 getUploadUrl" }
+  );
+}
+
+/**
+ * Get a signed URL to download an S3 object (e.g. captions SRT).
+ * Use for GET /api/jobs/[id]/outputs so frontend can offer "Download SRT".
+ */
+export async function getDownloadUrl(options: {
+  key: string;
+  expiresInSeconds?: number;
+  bucket?: string;
+}): Promise<string> {
+  const bucket = options.bucket ?? BUCKET;
+  if (!bucket) {
+    throw new Error("S3_BUCKET is not configured");
+  }
+
+  const command = new GetObjectCommand({
+    Bucket: bucket,
+    Key: options.key,
+  });
+
+  return withRetry(
+    () =>
+      getSignedUrl(s3, command, {
+        expiresIn: options.expiresInSeconds ?? 60 * 60, // 1 hour
+      }),
+    { label: "S3 getDownloadUrl" }
   );
 }
 
@@ -144,6 +171,73 @@ export async function downloadToFile(options: {
       await pipeline(body as Readable, writeStream);
     },
     { label: "S3 downloadToFile" }
+  );
+}
+
+/**
+ * Upload a buffer or string to S3 from server/worker.
+ * Key convention for job outputs: e.g. jobs/{jobId}/outputs/captions/main.srt
+ */
+export async function uploadBuffer(options: {
+  key: string;
+  body: Buffer | Uint8Array | string;
+  contentType?: string;
+  bucket?: string;
+}): Promise<void> {
+  const bucket = options.bucket ?? BUCKET;
+  if (!bucket) {
+    throw new Error("S3_BUCKET is not configured");
+  }
+
+  const body =
+    typeof options.body === "string"
+      ? Buffer.from(options.body, "utf-8")
+      : options.body;
+
+  const command = new PutObjectCommand({
+    Bucket: bucket,
+    Key: options.key,
+    Body: body,
+    ContentType: options.contentType ?? "application/octet-stream",
+  });
+
+  await withRetry(
+    async () => {
+      await s3.send(command);
+    },
+    { label: "S3 uploadBuffer" }
+  );
+}
+
+/**
+ * Upload a file from disk to S3 (streaming). Use for clip videos or other large files.
+ * Key convention for clips: e.g. jobs/{jobId}/outputs/clips/0.mp4
+ * Creates a fresh stream inside each retry so retries work correctly.
+ */
+export async function uploadFile(options: {
+  key: string;
+  filePath: string;
+  contentType?: string;
+  bucket?: string;
+}): Promise<void> {
+  const bucket = options.bucket ?? BUCKET;
+  if (!bucket) {
+    throw new Error("S3_BUCKET is not configured");
+  }
+
+  const filePath = options.filePath;
+  await withRetry(
+    async () => {
+      const body = createReadStream(filePath);
+      const command = new PutObjectCommand({
+        Bucket: bucket,
+        Key: options.key,
+        Body: body,
+        ContentType: options.contentType ?? "video/mp4",
+      });
+      await s3.send(command);
+    },
+    { label: "S3 uploadFile" }
   );
 }
 

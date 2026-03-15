@@ -1,7 +1,7 @@
 /**
  * JobOutput types and payload contracts for Repurpo MVP.
  * Single source of truth for outputType values and JSON payload shapes.
- * See docs/day5_tasks.md (Day 5) and docs/BUILD_SPEC.md.
+ * See docs/day5_tasks.md (Day 5), docs/day6_tasks.md (Day 6), docs/BUILD_SPEC.md.
  */
 
 // ---------------------------------------------------------------------------
@@ -91,6 +91,95 @@ export interface AnalysisMomentsPayload {
 }
 
 // ---------------------------------------------------------------------------
+// Payload shapes (Day 6 — copy & captions)
+// ---------------------------------------------------------------------------
+
+/** Payload for outputType = "copy" (per platform). */
+export interface CopyPayload {
+  /** 3–5 title variants */
+  titles: string[];
+  /** Long description (e.g. YouTube) */
+  descriptionLong?: string;
+  /** Short description (e.g. social post) */
+  descriptionShort?: string;
+  /** YouTube tags, keywords */
+  tags?: string[];
+  /** Instagram/TikTok/LinkedIn hashtags */
+  hashtags?: string[];
+}
+
+/** Payload for outputType = "captions" (main video; platform = ""). */
+export interface CaptionsPayload {
+  /** S3 key for the SRT file, e.g. jobs/{jobId}/outputs/captions/main.srt */
+  srtStorageKey: string;
+}
+
+// ---------------------------------------------------------------------------
+// Payload shapes (Day 7 — clips)
+// ---------------------------------------------------------------------------
+
+/** One clip in the clips output; video + optional SRT + optional hook. */
+export interface ClipItem {
+  /** S3 key for the trimmed clip video, e.g. jobs/{jobId}/outputs/clips/0.mp4 */
+  videoStorageKey: string;
+  /** S3 key for this clip's SRT (optional) */
+  srtStorageKey?: string;
+  /** Optional hook text (e.g. first line for Reels/TikTok) */
+  hook?: string;
+  /** Target platform: youtube | tiktok | instagram_reels | linkedin */
+  platform: string;
+  /** In-point in seconds (source video) */
+  startTime: number;
+  /** Out-point in seconds (source video) */
+  endTime: number;
+  /** Source of clip: "chapter" | "moment" (optional) */
+  source?: string;
+  /** Label/title from chapter or moment (optional) */
+  label?: string;
+}
+
+/** Payload for outputType = "clips" (job-level; platform = ""). */
+export interface ClipsPayload {
+  clips: ClipItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Payload shapes (Day 8 — thumbnails & posters)
+// ---------------------------------------------------------------------------
+
+/** One thumbnail concept; S3 key + headline used for overlay. */
+export interface ThumbnailItem {
+  /** S3 key, e.g. jobs/{jobId}/outputs/thumbnails/0.png */
+  imageStorageKey: string;
+  /** Text overlay used (short, punchy) */
+  headline: string;
+  /** Optional variant/style for UI (e.g. curiosity | benefit | number) */
+  variant?: string;
+}
+
+/** Payload for outputType = "thumbnails" (job-level; platform = ""). */
+export interface ThumbnailsPayload {
+  concepts: ThumbnailItem[];
+}
+
+/** One poster per platform. */
+export interface PosterItem {
+  /** S3 key, e.g. jobs/{jobId}/outputs/posters/youtube.png */
+  imageStorageKey: string;
+  /** Platform: youtube | instagram_reels | linkedin | etc. */
+  platform: string;
+  /** Main headline (from title or LLM) */
+  headline: string;
+  /** Optional CTA (e.g. "Watch now", "Link in bio") */
+  cta?: string;
+}
+
+/** Payload for outputType = "posters" (job-level; platform = ""). */
+export interface PostersPayload {
+  posters: PosterItem[];
+}
+
+// ---------------------------------------------------------------------------
 // Union for type-safe payload access by outputType
 // ---------------------------------------------------------------------------
 
@@ -98,9 +187,9 @@ export type JobOutputPayload =
   | { outputType: typeof OUTPUT_TYPE_TRANSCRIPT; payload: TranscriptPayload }
   | { outputType: typeof OUTPUT_TYPE_ANALYSIS_CHAPTERS; payload: AnalysisChaptersPayload }
   | { outputType: typeof OUTPUT_TYPE_ANALYSIS_MOMENTS; payload: AnalysisMomentsPayload }
-  | { outputType: typeof OUTPUT_TYPE_COPY; payload: unknown }
-  | { outputType: typeof OUTPUT_TYPE_CAPTIONS; payload: unknown }
-  | { outputType: typeof OUTPUT_TYPE_CLIPS; payload: unknown }
-  | { outputType: typeof OUTPUT_TYPE_THUMBNAILS; payload: unknown }
-  | { outputType: typeof OUTPUT_TYPE_POSTERS; payload: unknown }
+  | { outputType: typeof OUTPUT_TYPE_COPY; payload: CopyPayload }
+  | { outputType: typeof OUTPUT_TYPE_CAPTIONS; payload: CaptionsPayload }
+  | { outputType: typeof OUTPUT_TYPE_CLIPS; payload: ClipsPayload }
+  | { outputType: typeof OUTPUT_TYPE_THUMBNAILS; payload: ThumbnailsPayload }
+  | { outputType: typeof OUTPUT_TYPE_POSTERS; payload: PostersPayload }
   | { outputType: typeof OUTPUT_TYPE_EDIT_SUGGESTIONS; payload: unknown };

@@ -5,7 +5,8 @@ import { redirect } from "next/navigation";
 export default async function DashboardPage() {
   const session = await auth();
 
-  if (!session?.user?.id) {
+  const userId = session?.user?.id;
+  if (!userId) {
     return (
       <div className="mx-auto max-w-4xl px-4 py-12">
         <h1 className="text-2xl font-semibold">Dashboard</h1>
@@ -17,17 +18,17 @@ export default async function DashboardPage() {
   }
 
   const projects = await prisma.project.findMany({
-    where: { userId: session.user.id },
+    where: { userId },
     orderBy: { createdAt: "desc" },
   });
 
-  async function createProject(formData: FormData) {
+  async function createProject(userId: string, formData: FormData) {
     "use server";
     const title = (formData.get("title") as string | null)?.trim() || null;
 
     const project = await prisma.project.create({
       data: {
-        userId: session.user!.id,
+        userId,
         title,
         sourceType: "upload",
         status: "draft",
@@ -42,7 +43,7 @@ export default async function DashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
           <h1 className="text-2xl font-semibold">Dashboard</h1>
-          <form action={createProject} className="flex items-center gap-2">
+          <form action={createProject.bind(null, userId)} className="flex items-center gap-2">
             <input
               name="title"
               type="text"

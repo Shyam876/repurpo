@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
-import { jobsQueue, JOB_NAME_PROCESS } from "@/lib/queue";
+import { jobsQueue, JOB_NAME_PROCESS, redisHostForLog } from "@/lib/queue";
 
 type CreateJobBody = {
   platforms?: string[];
@@ -94,6 +94,16 @@ export async function POST(
     );
   }
 
+  if (!project.sourceStorageKey) {
+    return NextResponse.json(
+      {
+        error:
+          "Upload a video first. URL-based sources are not yet supported for processing.",
+      },
+      { status: 400 }
+    );
+  }
+
   const job = await prisma.job.create({
     data: {
       projectId: project.id,
@@ -114,7 +124,11 @@ export async function POST(
       );
     }
 
-    await jobsQueue.add(JOB_NAME_PROCESS, { jobId: job.id });
+    const bullJob = await jobsQueue.add(JOB_NAME_PROCESS, { jobId: job.id });
+    const waitingCount = await jobsQueue.getWaitingCount();
+    console.log(
+      `[api] Job ${job.id} enqueued. Redis: ${redisHostForLog()}, BullMQ id: ${bullJob?.id ?? "—"}, queue waiting count: ${waitingCount}. Worker should log "[${job.id}] Job received" within seconds.`
+    );
   } catch (err) {
     // Best-effort rollback-like behavior: mark job as failed if enqueueing breaks.
     await prisma.job.update({

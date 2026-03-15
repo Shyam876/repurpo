@@ -57,7 +57,7 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
         throw new Error((data.error as string) || "Failed to get upload URL");
       }
 
-      const { uploadUrl } = (await res.json()) as {
+      const { uploadUrl, storageKey } = (await res.json()) as {
         uploadUrl: string;
         storageKey: string;
       };
@@ -77,11 +77,23 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
         throw new Error("Upload to storage failed");
       }
 
+      // Only after the PUT succeeds, tell the server to mark the project as having a source.
+      // This ensures the worker never tries to download before the file is in S3.
+      const completeRes = await fetch(`/api/projects/${projectId}/upload-complete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storageKey }),
+      });
+
+      if (!completeRes.ok) {
+        const data = await completeRes.json().catch(() => ({}));
+        throw new Error((data.error as string) || "Failed to confirm upload");
+      }
+
       setIsUploading(false);
       setSuccessMessage("Upload complete. Refreshing project...");
       setFile(null);
 
-      // Refresh server data so project.sourceStorageKey is up to date
       router.refresh();
     } catch (err) {
       console.error(err);

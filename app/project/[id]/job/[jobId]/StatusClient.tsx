@@ -16,10 +16,51 @@ type TranscriptSegment = { start: number; end: number; text: string };
 type ChapterItem = { start: number; end: number; title: string; summary?: string };
 type MomentItem = { start: number; end: number; type?: string; label?: string; reason?: string };
 
+type CopyPayload = {
+  titles?: string[];
+  descriptionLong?: string;
+  descriptionShort?: string;
+  tags?: string[];
+  hashtags?: string[];
+};
+
+type ClipItem = {
+  videoStorageKey: string;
+  srtStorageKey?: string;
+  hook?: string;
+  platform: string;
+  startTime: number;
+  endTime: number;
+  source?: string;
+  label?: string;
+  videoUrl?: string;
+  srtUrl?: string;
+};
+
+type ThumbnailConcept = {
+  imageStorageKey: string;
+  headline: string;
+  variant?: string;
+  imageUrl?: string;
+};
+
+type PosterItem = {
+  imageStorageKey: string;
+  platform: string;
+  headline: string;
+  cta?: string;
+  imageUrl?: string;
+};
+
 type JobOutputs = {
   transcript?: { segments: TranscriptSegment[] };
   analysis_chapters?: { chapters: ChapterItem[] };
   analysis_moments?: { moments: MomentItem[] };
+  copy?: Record<string, CopyPayload>;
+  captions?: { srtStorageKey?: string; srtUrl?: string };
+  clips?: { clips: ClipItem[] };
+  thumbnails?: { concepts: ThumbnailConcept[] };
+  posters?: { posters: PosterItem[] };
 };
 
 type Props = {
@@ -109,7 +150,12 @@ export function StatusClient({ initialJob }: Props) {
           <h2 className="text-lg font-semibold text-zinc-100">Job status</h2>
           <p className="mt-1 text-sm text-zinc-400">
             This run will move from queued to analyzing and then completed as
-            the pipeline processes your video.
+            the pipeline processes your video.{" "}
+            {job.status === "queued" && (
+              <span className="text-amber-400/90">
+                Run <code className="rounded bg-zinc-800 px-1 text-xs">npm run worker</code> in a separate terminal to process jobs.
+              </span>
+            )}
           </p>
         </div>
         <span
@@ -139,7 +185,10 @@ export function StatusClient({ initialJob }: Props) {
           <dt className="text-xs uppercase tracking-wide text-zinc-500">
             Started
           </dt>
-          <dd className="mt-1 text-xs text-zinc-300">
+          <dd
+            className="mt-1 text-xs text-zinc-300"
+            suppressHydrationWarning
+          >
             {job.startedAt
               ? new Date(job.startedAt).toLocaleString()
               : "Pending"}
@@ -149,7 +198,10 @@ export function StatusClient({ initialJob }: Props) {
           <dt className="text-xs uppercase tracking-wide text-zinc-500">
             Completed
           </dt>
-          <dd className="mt-1 text-xs text-zinc-300">
+          <dd
+            className="mt-1 text-xs text-zinc-300"
+            suppressHydrationWarning
+          >
             {job.completedAt
               ? new Date(job.completedAt).toLocaleString()
               : "Not yet"}
@@ -163,7 +215,12 @@ export function StatusClient({ initialJob }: Props) {
             <p className="text-sm text-zinc-500">Loading outputs…</p>
           ) : outputs?.transcript?.segments?.length ||
             outputs?.analysis_chapters?.chapters?.length ||
-            outputs?.analysis_moments?.moments?.length ? (
+            outputs?.analysis_moments?.moments?.length ||
+            (outputs?.copy && Object.keys(outputs.copy).length > 0) ||
+            outputs?.captions?.srtUrl ||
+            (outputs?.clips?.clips?.length ?? 0) > 0 ||
+            (outputs?.thumbnails?.concepts?.length ?? 0) > 0 ||
+            (outputs?.posters?.posters?.length ?? 0) > 0 ? (
             <>
               {outputs.transcript?.segments?.length ? (
                 <div>
@@ -209,21 +266,174 @@ export function StatusClient({ initialJob }: Props) {
                   </ul>
                 </div>
               ) : null}
+              {outputs.copy && Object.keys(outputs.copy).length > 0 ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Copy (titles & descriptions)</h3>
+                  <div className="mt-2 space-y-3">
+                    {Object.entries(outputs.copy).map(([platform, copy]) => (
+                      <div
+                        key={platform}
+                        className="rounded border border-zinc-700/80 bg-zinc-900/50 px-3 py-2"
+                      >
+                        <span className="text-xs font-medium uppercase text-zinc-500">
+                          {platform === "instagram_reels" ? "Instagram Reels" : platform.charAt(0).toUpperCase() + platform.slice(1)}
+                        </span>
+                        {copy.titles?.length ? (
+                          <ul className="mt-1.5 list-inside list-disc text-sm text-zinc-300">
+                            {copy.titles.slice(0, 5).map((t, i) => (
+                              <li key={i}>{t}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {copy.descriptionShort ? (
+                          <p className="mt-1.5 text-sm text-zinc-400 line-clamp-2">{copy.descriptionShort}</p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {outputs.captions?.srtUrl ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Captions</h3>
+                  <p className="mt-1.5 text-sm text-zinc-400">
+                    <a
+                      href={outputs.captions.srtUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-emerald-400 underline hover:text-emerald-300"
+                    >
+                      Download SRT (main video)
+                    </a>
+                  </p>
+                </div>
+              ) : null}
+              {outputs.clips?.clips?.length ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Clips</h3>
+                  <ul className="mt-2 space-y-2 text-sm text-zinc-400">
+                    {outputs.clips.clips.map((clip, i) => (
+                      <li key={i} className="rounded border border-zinc-700/80 bg-zinc-900/50 px-3 py-2">
+                        <span className="font-medium text-zinc-200">
+                          Clip {i + 1} · {clip.platform === "instagram_reels" ? "Instagram Reels" : clip.platform.charAt(0).toUpperCase() + clip.platform.slice(1)}
+                          {clip.label ? ` · ${clip.label}` : ""}
+                        </span>
+                        <p className="mt-0.5 text-xs text-zinc-500">
+                          {formatTime(clip.startTime)} – {formatTime(clip.endTime)}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap gap-2">
+                          {clip.videoUrl ? (
+                            <a
+                              href={clip.videoUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-emerald-400 underline hover:text-emerald-300"
+                            >
+                              Video
+                            </a>
+                          ) : null}
+                          {clip.srtUrl ? (
+                            <a
+                              href={clip.srtUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-emerald-400 underline hover:text-emerald-300"
+                            >
+                              SRT
+                            </a>
+                          ) : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {outputs.thumbnails?.concepts?.length ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Thumbnails</h3>
+                  <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    {outputs.thumbnails.concepts.map((thumb, i) => (
+                      <div key={i} className="rounded border border-zinc-700/80 bg-zinc-900/50 overflow-hidden">
+                        {thumb.imageUrl ? (
+                          <a href={thumb.imageUrl} target="_blank" rel="noopener noreferrer" className="block">
+                            <img src={thumb.imageUrl} alt={thumb.headline} className="w-full aspect-video object-cover" />
+                          </a>
+                        ) : null}
+                        <p className="p-2 text-xs text-zinc-400 line-clamp-2">{thumb.headline}</p>
+                        {thumb.imageUrl ? (
+                          <a href={thumb.imageUrl} target="_blank" rel="noopener noreferrer" className="block px-2 pb-2 text-xs text-emerald-400 hover:text-emerald-300">
+                            Download
+                          </a>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {outputs.posters?.posters?.length ? (
+                <div>
+                  <h3 className="text-sm font-medium text-zinc-300">Posters</h3>
+                  <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                    {outputs.posters.posters.map((poster, i) => (
+                      <div key={i} className="rounded border border-zinc-700/80 bg-zinc-900/50 overflow-hidden">
+                        {poster.imageUrl ? (
+                          <a href={poster.imageUrl} target="_blank" rel="noopener noreferrer" className="block">
+                            <img src={poster.imageUrl} alt={poster.headline} className="w-full max-h-48 object-contain bg-zinc-900" />
+                          </a>
+                        ) : null}
+                        <div className="p-2">
+                          <span className="text-xs font-medium uppercase text-zinc-500">
+                            {poster.platform === "instagram_reels" ? "Instagram Reels" : poster.platform.charAt(0).toUpperCase() + poster.platform.slice(1)}
+                          </span>
+                          <p className="mt-0.5 text-sm text-zinc-300 line-clamp-1">{poster.headline}</p>
+                          {poster.cta ? <p className="mt-0.5 text-xs text-zinc-500">{poster.cta}</p> : null}
+                          {poster.imageUrl ? (
+                            <a href={poster.imageUrl} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-xs text-emerald-400 hover:text-emerald-300">
+                              Download
+                            </a>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </>
           ) : (
-            <p className="text-sm text-zinc-500">
-              No transcript or analysis outputs yet. If this job just completed, wait a moment and refresh.
-            </p>
+            <div className="space-y-3 text-sm text-zinc-500">
+              <p>No transcript or analysis outputs were saved for this job.</p>
+              <p>
+                <strong>Next step:</strong> Create a <strong>new job</strong> from the project page (the worker does not re-run old jobs). Before that, ensure:
+              </p>
+              <ul className="list-inside list-disc space-y-1 text-zinc-400">
+                <li>The worker is running in another terminal: <code className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs">npm run worker</code></li>
+                <li>When you create the new job, the <strong>Next.js terminal</strong> should log <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">Job &lt;id&gt; enqueued</code></li>
+                <li>The <strong>worker terminal</strong> should then log <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">[&lt;jobId&gt;] Job received</code></li>
+              </ul>
+              <p>
+                If the worker never logs &quot;Job received&quot;, the app and worker must use the same <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">REDIS_URL</code>. Open{" "}
+                <a href="/api/debug/queue" target="_blank" rel="noopener noreferrer" className="text-emerald-400 underline hover:text-emerald-300">
+                  /api/debug/queue
+                </a>{" "}
+                and compare <code className="rounded bg-zinc-800 px-1 py-0.5 text-xs">redisHost</code> with the worker terminal—they must match exactly.
+              </p>
+              <a
+                href={`/project/${job.projectId}`}
+                className="inline-block rounded-lg bg-zinc-700 px-3 py-1.5 text-sm font-medium text-zinc-200 hover:bg-zinc-600"
+              >
+                ← Back to project (create a new job)
+              </a>
+            </div>
           )}
         </div>
       )}
 
-      {job.status === "failed" && job.errorMessage && (
+      {job.status === "failed" && (
         <div className="mt-4 space-y-2">
           <p className="text-sm text-red-500 dark:text-red-400">
-            {job.errorMessage}
+            {job.errorMessage || "Job failed. Check the worker terminal for errors (S3, FFmpeg, API keys, etc.)."}
           </p>
-          {job.errorMessage.includes("no audio") && (
+          {job.errorMessage?.includes("no audio") && (
             <p className="text-sm text-zinc-500">
               Tip: Use a video that has an audio track (e.g. voice or music). Screen recordings without sound won’t produce a transcript.
             </p>

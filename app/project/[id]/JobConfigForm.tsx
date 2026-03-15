@@ -150,7 +150,7 @@ export function JobConfigForm({ projectId }: Props) {
                 clips: "Short clips",
                 thumbnails: "Thumbnails",
                 posters: "Posters",
-                edit_suggestions: "Edit suggestions",
+                edit_suggestions: "Edit suggestions (coming soon)",
               };
               const label = labelMap[type] ?? type;
               return (

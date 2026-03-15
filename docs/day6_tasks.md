@@ -46,6 +46,8 @@
 
 **Deliverable:** `lib/job-output-types.ts` updated with `CopyPayload`, `CaptionsPayload`, and union types; no `unknown` for copy/captions in `JobOutputPayload`.
 
+**Done (Task 1):** `CopyPayload` and `CaptionsPayload` added in `lib/job-output-types.ts`; `JobOutputPayload` union updated.
+
 ---
 
 ### 2. Add S3 upload from server/worker in `lib/storage.ts`
@@ -66,6 +68,8 @@
 
 **Deliverable:** `uploadBuffer` (or equivalent) in `lib/storage.ts`; worker can upload SRT content to a stable key.
 
+**Done (Task 2):** `uploadBuffer()` and `getDownloadUrl()` added in `lib/storage.ts`.
+
 ---
 
 ### 3. Implement SRT generation from transcript
@@ -81,6 +85,8 @@
 - **Edge cases:** Empty segments list → empty or minimal valid SRT; very long segment text → consider splitting or truncating per platform rules (can be simplified for MVP).
 
 **Deliverable:** `transcriptToSrt(segments)` implemented and unit-testable; used by captions stage.
+
+**Done (Task 3):** `lib/captions/srt.ts` with `transcriptToSrt()`; used by captions stage.
 
 ---
 
@@ -101,6 +107,8 @@
 
 **Deliverable:** `runCopyStage(jobId)` in `worker/stages/copy.ts`; after run, job has one `JobOutput` per selected platform with `outputType: "copy"` and valid `CopyPayload`.
 
+**Done (Task 4):** `lib/copy/generate.ts` (generateCopyForPlatform) and `worker/stages/copy.ts` (runCopyStage).
+
 ---
 
 ### 5. Implement Captions worker stage
@@ -116,6 +124,8 @@
 - **Error handling:** If transcript missing, throw clear error; if upload fails, fail the stage (job can retry).
 
 **Deliverable:** `runCaptionsStage(jobId)` in `worker/stages/captions.ts`; after run, job has one `JobOutput` with `outputType: "captions"` and payload containing `srtStorageKey`.
+
+**Done (Task 5):** `worker/stages/captions.ts` with `runCaptionsStage()`; SRT key `jobs/{jobId}/outputs/captions/main.srt`.
 
 ---
 
@@ -133,6 +143,8 @@
 
 **Deliverable:** Worker runs copy and captions stages when selected; end-to-end: upload → job with copy + captions selected → worker produces transcript, chapters/moments, copy per platform, and main-video SRT in outputs.
 
+**Done (Task 6):** `worker/job-worker.ts` calls `runCopyStage(jobId)` and `runCaptionsStage(jobId)` after analysis.
+
 ---
 
 ### 7. (Optional) Expose captions download in API
@@ -144,6 +156,8 @@
 - Document which approach is used so Day 12 review UI can add a "Download captions" button.
 
 **Deliverable:** Either a download endpoint or signed URL in outputs response for captions SRT; documented for frontend.
+
+**Done (Task 7):** `GET /api/jobs/[id]/outputs` returns `copy` (per platform) and `captions` with `srtUrl` (signed, 1h); `getDownloadUrl()` in `lib/storage.ts`.
 
 ---
 

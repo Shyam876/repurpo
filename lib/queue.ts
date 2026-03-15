@@ -6,6 +6,15 @@ type JobPayload = {
 
 const redisUrl = process.env.REDIS_URL;
 
+function redisHostForLog(): string {
+  if (!redisUrl) return "(none)";
+  try {
+    return new URL(redisUrl).hostname;
+  } catch {
+    return "(invalid URL)";
+  }
+}
+
 /** Retries: 3 attempts with exponential backoff for transient failures (e.g. network, rate limits). */
 const DEFAULT_JOB_OPTIONS = {
   attempts: 3,
@@ -26,15 +35,18 @@ export const jobsQueue = redisUrl
     })
   : null;
 
-if (!redisUrl && process.env.NODE_ENV !== "test") {
-  // Keep the app usable even if Redis is not configured,
-  // but surface a clear warning in server logs.
-  // Job creation will fail fast with a helpful error when the queue is missing.
-  // eslint-disable-next-line no-console
-  console.warn(
-    "REDIS_URL is not set. Job queue is disabled; job creation will fail until Redis is configured."
-  );
+if (process.env.NODE_ENV !== "test") {
+  if (!redisUrl) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      "REDIS_URL is not set. Job queue is disabled; job creation will fail until Redis is configured."
+    );
+  } else if (jobsQueue) {
+    // eslint-disable-next-line no-console
+    console.log("[queue] Jobs queue connected to Redis:", redisHostForLog());
+  }
 }
 
 export const JOB_NAME_PROCESS = "processJob";
+export { redisHostForLog };
 

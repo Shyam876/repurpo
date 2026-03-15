@@ -77,13 +77,9 @@ export async function POST(
     );
   }
 
-  await prisma.project.update({
-    where: { id: project.id },
-    data: {
-      sourceType: "upload",
-      sourceStorageKey: key,
-    },
-  });
+  // Do NOT set sourceStorageKey here. It is set only after the client confirms
+  // upload completed via POST /api/projects/[id]/upload-complete, so the worker
+  // never tries to download before the file is in S3.
 
   return NextResponse.json(
     {
