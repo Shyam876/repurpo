@@ -31,6 +31,9 @@ export function ThumbnailV1Panel({ projectId }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [selectionMessage, setSelectionMessage] = useState<string | null>(null);
+  const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [photoUploadMessage, setPhotoUploadMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!jobId) return;
@@ -98,6 +101,61 @@ export function ThumbnailV1Panel({ projectId }: Props) {
     }
   }
 
+  async function handleUploadPhotos() {
+    if (photoFiles.length === 0) {
+      setPhotoUploadMessage("Select at least one photo first.");
+      return;
+    }
+    setUploadingPhotos(true);
+    setPhotoUploadMessage(null);
+    try {
+      let okCount = 0;
+      for (const file of photoFiles) {
+        const contentType = file.type || "image/jpeg";
+        const startRes = await fetch("/api/v1/thumbnails/photos/upload-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projectId, contentType }),
+        });
+        const startData = await startRes.json().catch(() => ({}));
+        if (!startRes.ok) {
+          throw new Error((startData.error as string) || `Failed to start upload for ${file.name}`);
+        }
+        const uploadUrl = (startData as { uploadUrl?: string }).uploadUrl;
+        const photoId = (startData as { photoId?: string }).photoId;
+        if (!uploadUrl || !photoId) {
+          throw new Error(`Upload init response invalid for ${file.name}`);
+        }
+
+        const putRes = await fetch(uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: file,
+        });
+        if (!putRes.ok) {
+          throw new Error(`Failed to upload file bytes for ${file.name}`);
+        }
+
+        const completeRes = await fetch("/api/v1/thumbnails/photos/complete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ photoId }),
+        });
+        const completeData = await completeRes.json().catch(() => ({}));
+        if (!completeRes.ok) {
+          throw new Error((completeData.error as string) || `Failed to finalize ${file.name}`);
+        }
+        okCount += 1;
+      }
+      setPhotoFiles([]);
+      setPhotoUploadMessage(`Uploaded ${okCount} photo${okCount === 1 ? "" : "s"} successfully.`);
+    } catch (e) {
+      setPhotoUploadMessage(e instanceof Error ? e.message : "Photo upload failed");
+    } finally {
+      setUploadingPhotos(false);
+    }
+  }
+
   const variants = useMemo(() => status?.variants ?? [], [status]);
 
   return (
@@ -117,6 +175,31 @@ export function ThumbnailV1Panel({ projectId }: Props) {
           {loading ? "Starting…" : "Generate v1 thumbnails"}
         </button>
         {jobId ? <span className="text-xs text-zinc-500">job: {jobId}</span> : null}
+      </div>
+
+      <div className="mt-4 rounded border border-zinc-800 bg-zinc-900/40 p-3">
+        <p className="text-sm font-medium text-zinc-200">Optional: Upload reference photos (Phase 2)</p>
+        <p className="mt-1 text-xs text-zinc-500">
+          Up to 10 JPG/PNG/WEBP photos per project. These are included in Track B scoring.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            multiple
+            onChange={(e) => setPhotoFiles(Array.from(e.target.files ?? []))}
+            className="block text-xs text-zinc-300 file:mr-3 file:rounded file:border-0 file:bg-zinc-700 file:px-3 file:py-1 file:text-xs file:text-zinc-100 hover:file:bg-zinc-600"
+          />
+          <button
+            type="button"
+            onClick={handleUploadPhotos}
+            disabled={uploadingPhotos || photoFiles.length === 0}
+            className="rounded bg-zinc-700 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {uploadingPhotos ? "Uploading…" : `Upload photos${photoFiles.length ? ` (${photoFiles.length})` : ""}`}
+          </button>
+        </div>
+        {photoUploadMessage ? <p className="mt-2 text-xs text-zinc-300">{photoUploadMessage}</p> : null}
       </div>
 
       {status ? (

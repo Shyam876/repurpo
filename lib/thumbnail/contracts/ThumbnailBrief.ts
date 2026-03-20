@@ -56,6 +56,10 @@ export const ThumbnailBriefSchema = z
     // Evidence linking.
     primary_frame_id: z.string().optional(),
     secondary_frame_id: z.string().optional(),
+    // Strategy context parity fields.
+    topic_tags: z.array(z.string().trim().min(1)).max(20).optional(),
+    use_uploaded_photo: z.boolean().optional(),
+    photo_id: z.string().optional(),
 
     // Exactly 4 variants from the allowed type set.
     variants: z

@@ -297,6 +297,10 @@ model ThumbnailBrief {
   colourTemperature String?
   contrastLevel String?
   fontWeight String?
+  topicTags String[] @default([])
+  useUploadedPhoto Boolean @default(false)
+  photoId String?
+  sourceProjectId String?
 
   // Where the composite subjects were sampled from.
   primaryFrameId String?

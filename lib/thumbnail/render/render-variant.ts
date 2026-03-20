@@ -24,9 +24,10 @@ function buildTextOverlaySvg(options: {
   backing: { colour: BackingColour; opacity: number };
   textColour: TextColour;
   fontSize: number;
+  fontWeight?: string;
   subFontSize?: number;
 }): Buffer {
-  const { width, height, headline, subline, backing, textColour, fontSize, subFontSize } = options;
+  const { width, height, headline, subline, backing, textColour, fontSize, fontWeight, subFontSize } = options;
   const barHeight = Math.round(height * 0.22);
   const yBar = height - barHeight;
 
@@ -38,6 +39,7 @@ function buildTextOverlaySvg(options: {
   const textFill = textColour === "white" ? "white" : "black";
 
   const subFont = subFontSize ?? Math.max(16, Math.round(width / 40));
+  const safeWeight = (fontWeight ?? "bold").replace(/[^a-zA-Z0-9_-]/g, "");
   const showSub = Boolean(safeSub);
 
   const sublineSvg = showSub
@@ -49,7 +51,7 @@ function buildTextOverlaySvg(options: {
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
   <rect x="0" y="${yBar}" width="${width}" height="${barHeight}" fill="${fill}" opacity="${rectOpacity}"/>
-  <text x="${width / 2}" y="${headlineY}" text-anchor="middle" fill="${textFill}" font-size="${fontSize}" font-family="Arial, sans-serif" font-weight="bold">${safeHeadline}</text>
+  <text x="${width / 2}" y="${headlineY}" text-anchor="middle" fill="${textFill}" font-size="${fontSize}" font-family="Arial, sans-serif" font-weight="${safeWeight || "bold"}">${safeHeadline}</text>
   ${sublineSvg}
 </svg>`;
 
@@ -161,6 +163,10 @@ export async function renderThumbnailVariantImage(options: {
   headlineText: string;
   subText?: string;
   variantType: ThumbnailVariantType;
+  backgroundTreatmentOverride?: "solid" | "blur";
+  textSizeRatioOverride?: number;
+  fontWeightOverride?: string;
+  renderTextColourOverride?: "white" | "black";
 }): Promise<{
   buffer: Buffer;
   contrastRatioUsed: number;
@@ -169,12 +175,25 @@ export async function renderThumbnailVariantImage(options: {
   backingOpacity: number;
   backgroundTreatment: "solid" | "blur";
 }> {
-  const { sourceImagePath, headlineText, subText, variantType } = options;
+  const {
+    sourceImagePath,
+    headlineText,
+    subText,
+    variantType,
+    backgroundTreatmentOverride,
+    textSizeRatioOverride,
+    fontWeightOverride,
+    renderTextColourOverride,
+  } = options;
 
   const width = 1280;
   const height = 720;
 
-  const { backgroundTreatment, textSizeRatio } = deriveVariantRenderingParams(variantType);
+  const derived = deriveVariantRenderingParams(variantType);
+  const backgroundTreatment = backgroundTreatmentOverride ?? derived.backgroundTreatment;
+  const textSizeRatio = textSizeRatioOverride != null && Number.isFinite(textSizeRatioOverride)
+    ? Math.max(0.5, Math.min(1.5, textSizeRatioOverride))
+    : derived.textSizeRatio;
 
   const imageBuffer = await readFile(sourceImagePath);
   let base = sharp(imageBuffer).resize(width, height, { fit: "cover", position: "center" });
@@ -182,7 +201,13 @@ export async function renderThumbnailVariantImage(options: {
 
   // Contrast gate (Phase 0 Quality Gates): enforce >= 4.5:1 by design.
   const bgLuminance01 = await sampleBarLuminance01({ base, width, height });
-  const chosen = chooseContrastForBottomBar({ bgLuminance01, targetRatio: 4.5 });
+  const autoChosen = chooseContrastForBottomBar({ bgLuminance01, targetRatio: 4.5 });
+  const chosen = renderTextColourOverride
+    ? {
+        ...autoChosen,
+        textColour: renderTextColourOverride,
+      }
+    : autoChosen;
 
   const barHeight = Math.round(height * 0.22);
   const yBar = height - barHeight;
@@ -199,6 +224,7 @@ export async function renderThumbnailVariantImage(options: {
     backing: chosen.backing,
     textColour: chosen.textColour,
     fontSize,
+    fontWeight: fontWeightOverride,
     subFontSize,
   });
 

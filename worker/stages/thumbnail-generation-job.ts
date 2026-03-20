@@ -3,24 +3,33 @@ import { promisify } from "util";
 import path from "path";
 import os from "os";
 import { mkdtemp, rm, readFile } from "fs/promises";
+import sharp from "sharp";
 
 import { prisma } from "../../lib/db";
 import { getProjectVideoPath } from "../../lib/video-cache";
 import { extractFrame } from "../../lib/thumbnails/ffmpeg";
-import { getSharpnessScoreFromBuffer } from "../../lib/thumbnails/sharpness";
-import { uploadBuffer } from "../../lib/storage";
+import { getSceneChangeTimes } from "../../lib/thumbnails/frames";
+import { getSharpnessScore, getSharpnessScoreFromBuffer } from "../../lib/thumbnails/sharpness";
+import { downloadToFile, uploadBuffer } from "../../lib/storage";
+import {
+  OUTPUT_TYPE_ANALYSIS_CHAPTERS,
+  OUTPUT_TYPE_ANALYSIS_MOMENTS,
+  OUTPUT_TYPE_TRANSCRIPT,
+  PLATFORM_JOB_LEVEL,
+  type AnalysisMomentsPayload,
+  type AnalysisChaptersPayload,
+  type TranscriptPayload,
+} from "../../lib/job-output-types";
 
 import {
   ThumbnailBriefSchema,
-  THUMBNAIL_ARCHETYPES,
-  THUMBNAIL_BRIEF_SCHEMA_VERSION,
   THUMBNAIL_VARIANT_TYPES,
-  type ThumbnailArchetype,
   type ThumbnailVariantType,
-  type ThumbnailEmotionTarget,
 } from "../../lib/thumbnail/contracts/ThumbnailBrief";
-
+import { mapCreatorTasteModelToContract } from "../../lib/thumbnail/serialize/mapCreatorTasteModelToContract";
 import { renderThumbnailVariantImage } from "../../lib/thumbnail/render/render-variant";
+import { scoreCandidateAssets, type CandidateAsset } from "../../lib/thumbnail/trackb/frame-scoring";
+import { generateThumbnailBrief } from "../../lib/thumbnail/trackb/strategy-generator";
 
 const execFileAsync = promisify(execFile);
 
@@ -36,20 +45,6 @@ async function getVideoDurationSeconds(videoPath: string): Promise<number> {
   );
   const duration = parseFloat(stdout.trim());
   return Number.isFinite(duration) && duration >= 0 ? duration : 0;
-}
-
-function countWords(s: string): number {
-  return s.trim().split(/\s+/).filter(Boolean).length;
-}
-
-function truncateHeadlineTo7Words(title?: string | null): string {
-  const raw = (title ?? "").trim();
-  if (!raw) return "Make Thumbnails Fast";
-
-  // Hard cap to 7 words (contract enforced too).
-  const parts = raw.split(/\s+/).filter(Boolean);
-  const capped = parts.slice(0, 7).join(" ");
-  return capped || "Make Thumbnails Fast";
 }
 
 async function setJobStatus(options: {
@@ -70,19 +65,72 @@ async function setJobStatus(options: {
   });
 }
 
-function defaultArchetype(): ThumbnailArchetype {
-  return THUMBNAIL_ARCHETYPES.includes("text_dominant" as ThumbnailArchetype)
-    ? ("text_dominant" as ThumbnailArchetype)
-    : THUMBNAIL_ARCHETYPES[0]!;
-}
-
-function defaultEmotionTarget(): ThumbnailEmotionTarget {
-  return "curiosity";
-}
-
 function defaultVariantOrder(): ThumbnailVariantType[] {
-  // Must be exactly from allowed type set; contract validation will enforce uniqueness + length=4.
   return Array.from(THUMBNAIL_VARIANT_TYPES) as ThumbnailVariantType[];
+}
+
+function dedupeByTimeWindowSeconds<T extends { timeSeconds: number }>(items: T[], windowSeconds = 2): T[] {
+  const sorted = [...items].sort((a, b) => a.timeSeconds - b.timeSeconds);
+  const out: T[] = [];
+  for (const item of sorted) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.abs(item.timeSeconds - prev.timeSeconds) >= windowSeconds) out.push(item);
+  }
+  return out;
+}
+
+type TimedCandidate = {
+  timeSeconds: number;
+  source: "scene" | "audio_peak";
+  preQuality: number;
+};
+
+function mergeAndDedupeCandidates(candidates: TimedCandidate[], windowSeconds = 2): TimedCandidate[] {
+  const sorted = [...candidates].sort((a, b) => a.timeSeconds - b.timeSeconds);
+  const out: TimedCandidate[] = [];
+  for (const c of sorted) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.abs(c.timeSeconds - prev.timeSeconds) >= windowSeconds) {
+      out.push(c);
+      continue;
+    }
+    // Tie-break by pre-score quality; then source priority; then earlier timestamp.
+    const sourcePriority = (s: TimedCandidate["source"]) => (s === "audio_peak" ? 2 : 1);
+    const replace =
+      c.preQuality > prev.preQuality ||
+      (c.preQuality === prev.preQuality && sourcePriority(c.source) > sourcePriority(prev.source)) ||
+      (c.preQuality === prev.preQuality &&
+        sourcePriority(c.source) === sourcePriority(prev.source) &&
+        c.timeSeconds < prev.timeSeconds);
+    if (replace) out[out.length - 1] = c;
+  }
+  return out;
+}
+
+function deriveAudioMarkerTimesFromTranscript(transcript: TranscriptPayload | null): number[] {
+  if (!transcript?.segments?.length) return [];
+  const tokenRegex = /\b(look|wait|actually|important|breaking|secret|truth|but|however|now)\b|!/i;
+  return transcript.segments
+    .filter((s) => tokenRegex.test(s.text ?? ""))
+    .map((s) => s.start)
+    .filter((n) => Number.isFinite(n) && n >= 0);
+}
+
+function classifyPhotoQualityWarning(faceDetected: boolean, sharpness: number): string | null {
+  if (!faceDetected && sharpness < 100) return "no_face_detected_and_soft";
+  if (!faceDetected) return "no_face_detected";
+  if (sharpness < 100) return "soft_focus";
+  return null;
+}
+
+function confidenceRoles(archetypeConfidence: number): Record<ThumbnailVariantType, "on_brand" | "contrast" | "experimental"> {
+  if (archetypeConfidence > 0.8) {
+    return { safe: "on_brand", bold: "on_brand", curiosity_gap: "contrast", minimal: "experimental" };
+  }
+  if (archetypeConfidence >= 0.5) {
+    return { safe: "on_brand", bold: "contrast", curiosity_gap: "contrast", minimal: "experimental" };
+  }
+  return { safe: "on_brand", bold: "contrast", curiosity_gap: "experimental", minimal: "contrast" };
 }
 
 export async function runThumbnailGenerationJobStage(
@@ -112,6 +160,17 @@ export async function runThumbnailGenerationJobStage(
     throw new Error(`Project ${project.id} has no sourceStorageKey`);
   }
 
+  const existingBrief = await prisma.thumbnailBrief.findFirst({
+    where: { generationJobId: thumbnailJobId },
+    select: { id: true },
+  });
+  if (existingBrief) {
+    await prisma.thumbnailVariant.deleteMany({ where: { briefId: existingBrief.id } });
+    await prisma.videoFrame.updateMany({ where: { briefId: existingBrief.id }, data: { briefId: null } });
+    await prisma.videoPhoto.updateMany({ where: { briefId: existingBrief.id }, data: { briefId: null } });
+    await prisma.thumbnailBrief.delete({ where: { id: existingBrief.id } });
+  }
+
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "repurpo-thumb-phase0-"));
 
   try {
@@ -128,47 +187,126 @@ export async function runThumbnailGenerationJobStage(
       durationSeconds = await getVideoDurationSeconds(videoPath);
     }
 
-    const t0 = 0;
-    const t1 = durationSeconds > 0 ? durationSeconds * 0.33 : 3;
-    const t2 = durationSeconds > 0 ? durationSeconds * 0.66 : 7;
-    const t3 = durationSeconds > 0 ? Math.max(0, durationSeconds * 0.9 - 0.2) : 10;
+    const transcriptJobOutput = await prisma.jobOutput.findFirst({
+      where: {
+        outputType: OUTPUT_TYPE_TRANSCRIPT,
+        platform: PLATFORM_JOB_LEVEL,
+        job: {
+          projectId: project.id,
+          createdAt: { lte: job.createdAt },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { jobId: true, payload: true },
+    });
+    if (!transcriptJobOutput) {
+      throw new Error("Track B requires transcript-ready job artifacts, but no project job exists");
+    }
+    const sourceJobId = transcriptJobOutput.jobId;
+    const [transcriptOut, chaptersOut, momentsOut] = await Promise.all([
+      Promise.resolve(transcriptJobOutput),
+      prisma.jobOutput.findUnique({
+        where: {
+          jobId_outputType_platform: {
+            jobId: sourceJobId,
+            outputType: OUTPUT_TYPE_ANALYSIS_CHAPTERS,
+            platform: PLATFORM_JOB_LEVEL,
+          },
+        },
+      }),
+      prisma.jobOutput.findUnique({
+        where: {
+          jobId_outputType_platform: {
+            jobId: sourceJobId,
+            outputType: OUTPUT_TYPE_ANALYSIS_MOMENTS,
+            platform: PLATFORM_JOB_LEVEL,
+          },
+        },
+      }),
+    ]);
+    if (!transcriptOut) {
+      throw new Error("Track B can only run after transcript exists");
+    }
+    const transcriptPayload = transcriptOut.payload as unknown as TranscriptPayload;
+    const chaptersPayload = (chaptersOut?.payload ?? null) as AnalysisChaptersPayload | null;
+    const momentsPayload = (momentsOut?.payload ?? null) as AnalysisMomentsPayload | null;
 
-    const timestampsSeconds = [t0, t1, t2, t3].map((t) => Math.max(0, Number.isFinite(t) ? t : 0));
+    // Retry-safe idempotency: remove any candidate rows from prior attempts for this thumbnail job.
+    await prisma.videoFrame.deleteMany({
+      where: {
+        userId: job.userId,
+        source: { startsWith: `trackb:${thumbnailJobId}:` },
+      },
+    });
 
-    // Extract 4 frames and persist them (Phase 0 DB scaffolding).
+    // Two-pass extraction: true scene boundaries + transcript-derived audio markers.
+    const sceneTimes = dedupeByTimeWindowSeconds(
+      (await getSceneChangeTimes(videoPath, 0.4)).map((t) => ({ timeSeconds: Math.max(0, t) })),
+      2
+    ).map((x) => x.timeSeconds);
+    const structural = sceneTimes.length > 0 ? sceneTimes : [0, durationSeconds * 0.33, durationSeconds * 0.66, Math.max(0, durationSeconds * 0.9)];
+    const audioMarkers = deriveAudioMarkerTimesFromTranscript(transcriptPayload);
+    const markerSample = audioMarkers.slice(0, 80).map((s) => Math.max(0, s));
+    const mergedCandidates = mergeAndDedupeCandidates(
+      [
+        ...structural.map((s) => ({ timeSeconds: s, source: "scene" as const, preQuality: 0.55 })),
+        ...markerSample.map((s) => ({ timeSeconds: s, source: "audio_peak" as const, preQuality: 0.85 })),
+      ],
+      2
+    ).slice(0, 120);
+
     const extracted: Array<{ timeSeconds: number; localPath: string; sharpnessScore: number; frameRowId: string }> = [];
-
-    for (let i = 0; i < timestampsSeconds.length; i++) {
-      const timeSeconds = timestampsSeconds[i]!;
+    for (let i = 0; i < mergedCandidates.length; i++) {
+      const cand = mergedCandidates[i]!;
+      const timeSeconds = cand.timeSeconds;
       const frameLocalPath = path.join(tempDir, `frame_${i}.png`);
-
       await extractFrame({ sourcePath: videoPath, timeSeconds, outputPath: frameLocalPath, maxWidth: 640 });
       const buf = await readFile(frameLocalPath);
       const sharpnessScore = await getSharpnessScoreFromBuffer(buf);
-
       const timestampMs = Math.round(timeSeconds * 1000);
-      const storagePath = `creator/${job.userId}/video/${project.id}/thumb_phase0/frames/${timestampMs}.png`;
-      await uploadBuffer({
-        key: storagePath,
-        body: buf,
-        contentType: "image/png",
-      });
-
+      const storagePath = `creator/${job.userId}/video/${project.id}/thumb_phase2/frames/${timestampMs}.png`;
+      await uploadBuffer({ key: storagePath, body: buf, contentType: "image/png" });
       const frameRow = await prisma.videoFrame.create({
         data: {
           userId: job.userId,
           timestampMs,
           storagePath,
-          source: "extract_candidate",
+          source: `trackb:${thumbnailJobId}:${cand.source}`,
           sharpnessScore,
         },
       });
+      extracted.push({ timeSeconds, localPath: frameLocalPath, sharpnessScore, frameRowId: frameRow.id });
+    }
 
-      extracted.push({
-        timeSeconds,
-        localPath: frameLocalPath,
-        sharpnessScore,
-        frameRowId: frameRow.id,
+    const candidatePhotos = await prisma.videoPhoto.findMany({
+      where: { userId: job.userId, source: `uploaded_photo:${project.id}` },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+    });
+    const photoAssets: CandidateAsset[] = [];
+    for (let i = 0; i < candidatePhotos.length; i++) {
+      const photo = candidatePhotos[i]!;
+      const localPath = path.join(tempDir, `photo_${i}.png`);
+      await downloadToFile({ key: photo.storagePath, destinationPath: localPath });
+      const meta = await sharp(localPath).metadata();
+      const sharpness = await getSharpnessScore(localPath);
+      const faceDetected = (meta.width ?? 0) >= 320 && (meta.height ?? 0) >= 320;
+      const qualityWarning = classifyPhotoQualityWarning(faceDetected, sharpness);
+      await prisma.videoPhoto.update({
+        where: { id: photo.id },
+        data: {
+          faceDetected,
+          qualityWarning,
+          score: 0.85 + Math.min(0.1, sharpness / 2000),
+        },
+      });
+      photoAssets.push({
+        kind: "photo",
+        id: photo.id,
+        timestampMs: null,
+        localPath,
+        source: "uploaded_photo",
+        baseScoreBoost: 0.85 * 0.15,
       });
     }
 
@@ -179,11 +317,85 @@ export async function runThumbnailGenerationJobStage(
       estimatedSecondsRemaining: 30,
     });
 
-    extracted.sort((a, b) => b.sharpnessScore - a.sharpnessScore);
-    const primary = extracted[0]!;
-    const secondary = extracted[1] ?? extracted[0]!;
+    const scored = await scoreCandidateAssets({
+      assets: [
+        ...extracted.map((e) => ({
+          kind: "frame" as const,
+          id: e.frameRowId,
+          timestampMs: Math.round(e.timeSeconds * 1000),
+          localPath: e.localPath,
+          source: "video_frame",
+        })),
+        ...photoAssets,
+      ],
+      transcript: transcriptPayload,
+      moments: momentsPayload,
+    });
+    const eligible = scored.filter((s) => !s.disqualified).sort((a, b) => b.finalScore - a.finalScore);
+    const picked = (eligible.length > 0 ? eligible : scored.sort((a, b) => b.finalScore - a.finalScore)).slice(0, 5);
+    const primary = picked[0];
+    const secondary = picked[1] ?? picked[0];
+    if (!primary || !secondary) {
+      throw new Error("Unable to select candidate assets for brief generation");
+    }
 
-    // Pick a deterministic (placeholder) taste/brief baseline for Phase 0.
+    await prisma.jobOutput.upsert({
+      where: {
+        jobId_outputType_platform: {
+          jobId: sourceJobId,
+          outputType: "thumbnail_frame_scores",
+          platform: PLATFORM_JOB_LEVEL,
+        },
+      },
+      create: {
+        jobId: sourceJobId,
+        outputType: "thumbnail_frame_scores",
+        platform: PLATFORM_JOB_LEVEL,
+        payload: {
+          thumbnailJobId,
+          scored: scored.map((s) => ({
+            kind: s.kind,
+            id: s.id,
+            timestampMs: s.timestampMs,
+            source: s.source,
+            scores: {
+              faceQuality: s.faceQuality,
+              sharpness: s.sharpnessNorm,
+              lighting: s.lighting,
+              composition: s.composition,
+              audioEnergy: s.audioEnergy,
+              finalScore: s.finalScore,
+            },
+            disqualified: s.disqualified,
+            reasons: s.reasons,
+          })),
+          top5: picked.map((p) => p.id),
+        },
+      },
+      update: {
+        payload: {
+          thumbnailJobId,
+          scored: scored.map((s) => ({
+            kind: s.kind,
+            id: s.id,
+            timestampMs: s.timestampMs,
+            source: s.source,
+            scores: {
+              faceQuality: s.faceQuality,
+              sharpness: s.sharpnessNorm,
+              lighting: s.lighting,
+              composition: s.composition,
+              audioEnergy: s.audioEnergy,
+              finalScore: s.finalScore,
+            },
+            disqualified: s.disqualified,
+            reasons: s.reasons,
+          })),
+          top5: picked.map((p) => p.id),
+        },
+      },
+    });
+
     await setJobStatus({
       thumbnailJobId,
       status: "generating_brief",
@@ -191,29 +403,36 @@ export async function runThumbnailGenerationJobStage(
       estimatedSecondsRemaining: 18,
     });
 
-    const archetype = defaultArchetype();
-    const emotionTarget = defaultEmotionTarget();
-
-    const headlineText = truncateHeadlineTo7Words(project.title);
-    const subText: string | undefined = undefined;
-
-    const briefDraft = {
-      schemaVersion: THUMBNAIL_BRIEF_SCHEMA_VERSION,
-      headline_text: headlineText,
-      sub_text: subText,
-      emotion_target: emotionTarget,
-      archetype,
-      face_prominence: 0.5,
-      text_size_ratio: 1.0,
-      colour_temperature: "neutral",
-      contrast_level: "auto",
-      font_weight: "bold",
-      primary_frame_id: primary.frameRowId,
-      secondary_frame_id: secondary.frameRowId,
-      variants: defaultVariantOrder().map((variant_type) => ({ variant_type })),
-    };
-
-    const brief = ThumbnailBriefSchema.parse(briefDraft);
+    const tasteModel = await prisma.creatorTasteModel.findUnique({ where: { userId: job.userId } });
+    const mappedTasteModel = tasteModel ? mapCreatorTasteModelToContract(tasteModel) : null;
+    const topicTags = Array.from(
+      new Set(
+        [project.title ?? "", ...(chaptersPayload?.chapters ?? []).map((c) => c.title ?? "")]
+          .join(" ")
+          .toLowerCase()
+          .split(/[^a-z0-9]+/g)
+          .filter((w) => w.length >= 4)
+          .slice(0, 12)
+      )
+    );
+    const brief = ThumbnailBriefSchema.parse(
+      {
+        ...(await generateThumbnailBrief({
+          title: project.title,
+          topicTags,
+          chapterTitles: (chaptersPayload?.chapters ?? []).map((c) => c.title ?? "").filter(Boolean),
+          moments: (momentsPayload?.moments ?? []).map((m) => ({ label: m.label, reason: m.reason })),
+          topFrameIds: picked.filter((p) => p.kind === "frame").map((p) => p.id),
+          photoIds: picked.filter((p) => p.kind === "photo").map((p) => p.id),
+          tasteModel: mappedTasteModel,
+        })),
+        topic_tags: topicTags,
+        use_uploaded_photo: picked.some((p) => p.kind === "photo"),
+        photo_id: picked.find((p) => p.kind === "photo")?.id,
+      }
+    );
+    const primaryFrameId = primary.kind === "frame" ? primary.id : brief.primary_frame_id ?? null;
+    const secondaryFrameId = secondary.kind === "frame" ? secondary.id : brief.secondary_frame_id ?? primaryFrameId;
 
     const createdBrief = await prisma.thumbnailBrief.create({
       data: {
@@ -228,22 +447,52 @@ export async function runThumbnailGenerationJobStage(
         colourTemperature: brief.colour_temperature ?? null,
         contrastLevel: brief.contrast_level ?? null,
         fontWeight: brief.font_weight ?? null,
-        primaryFrameId: brief.primary_frame_id ?? null,
-        secondaryFrameId: brief.secondary_frame_id ?? null,
+        topicTags: brief.topic_tags ?? [],
+        useUploadedPhoto: brief.use_uploaded_photo ?? false,
+        photoId: brief.photo_id ?? null,
+        sourceProjectId: project.id,
+        primaryFrameId,
+        secondaryFrameId,
         generationJobId: thumbnailJobId,
       },
     });
 
     // Link the extracted evidence frames to this brief so we can efficiently
     // query "top-scored frames per brief" and reconstruct evidence later.
+    const selectedFrameIds = picked.filter((p) => p.kind === "frame").map((p) => p.id);
     await prisma.videoFrame.updateMany({
       where: {
-        id: { in: extracted.map((e) => e.frameRowId) },
+        id: { in: selectedFrameIds },
       },
       data: { briefId: createdBrief.id },
     });
+    const selectedPhotoIds = picked.filter((p) => p.kind === "photo").map((p) => p.id);
+    if (selectedPhotoIds.length > 0) {
+      await prisma.videoPhoto.updateMany({
+        where: { id: { in: selectedPhotoIds } },
+        data: { briefId: createdBrief.id },
+      });
+    }
 
-    // Persist variants (exactly 4).
+    const confidence = mappedTasteModel?.archetype_confidence ?? 0;
+    const roleMap = confidenceRoles(confidence);
+    await prisma.jobOutput.upsert({
+      where: {
+        jobId_outputType_platform: {
+          jobId: sourceJobId,
+          outputType: "thumbnail_variant_strategy",
+          platform: PLATFORM_JOB_LEVEL,
+        },
+      },
+      create: {
+        jobId: sourceJobId,
+        outputType: "thumbnail_variant_strategy",
+        platform: PLATFORM_JOB_LEVEL,
+        payload: { thumbnailJobId, confidence, roleMap },
+      },
+      update: { payload: { thumbnailJobId, confidence, roleMap } },
+    });
+
     const variants = await Promise.all(
       defaultVariantOrder().map((variantType) =>
         prisma.thumbnailVariant.create({
@@ -251,11 +500,34 @@ export async function runThumbnailGenerationJobStage(
             userId: job.userId,
             briefId: createdBrief.id,
             variantType,
-            sourceFrameId: primary.frameRowId,
-            backgroundTreatment: null,
-            renderTextColour: null,
-            textSizeRatioOverride: null,
-            fontWeightOverride: null,
+            sourceFrameId:
+              roleMap[variantType] === "experimental"
+                ? (secondaryFrameId ?? primaryFrameId)
+                : primaryFrameId,
+            backgroundTreatment:
+              roleMap[variantType] === "contrast"
+                ? "solid"
+                : roleMap[variantType] === "experimental"
+                  ? "blur"
+                  : null,
+            renderTextColour:
+              roleMap[variantType] === "contrast"
+                ? "black"
+                : roleMap[variantType] === "experimental"
+                  ? "white"
+                  : null,
+            textSizeRatioOverride:
+              roleMap[variantType] === "contrast"
+                ? Math.min(1.5, (brief.text_size_ratio ?? 1.0) + 0.2)
+                : roleMap[variantType] === "experimental"
+                  ? Math.max(0.5, (brief.text_size_ratio ?? 1.0) - 0.15)
+                  : brief.text_size_ratio ?? null,
+            fontWeightOverride:
+              roleMap[variantType] === "on_brand"
+                ? brief.font_weight ?? null
+                : roleMap[variantType] === "contrast"
+                  ? "black"
+                  : "semibold",
             imageStorageKey: null,
             imageContrastRatio: null,
           },
@@ -275,8 +547,10 @@ export async function runThumbnailGenerationJobStage(
       estimatedSecondsRemaining: 8,
     });
 
-    // Phase 0 composing: render variants from the primary frame.
-    const primaryFrameLocalPath = primary.localPath;
+    // Composing still uses a deterministic single source image.
+    const primaryAsset = picked.find((p) => p.kind === "frame") ?? picked[0];
+    if (!primaryAsset) throw new Error("No primary asset available for rendering");
+    const primaryFrameLocalPath = primaryAsset.localPath;
 
     for (const variant of variants) {
       const renderResult = await renderThumbnailVariantImage({
@@ -284,6 +558,16 @@ export async function runThumbnailGenerationJobStage(
         headlineText: brief.headline_text,
         subText: brief.sub_text,
         variantType: variant.variantType as ThumbnailVariantType,
+        backgroundTreatmentOverride:
+          variant.backgroundTreatment === "solid" || variant.backgroundTreatment === "blur"
+            ? variant.backgroundTreatment
+            : undefined,
+        textSizeRatioOverride: variant.textSizeRatioOverride ?? undefined,
+        fontWeightOverride: variant.fontWeightOverride ?? undefined,
+        renderTextColourOverride:
+          variant.renderTextColour === "white" || variant.renderTextColour === "black"
+            ? variant.renderTextColour
+            : undefined,
       });
 
       const imageKey = `creator/${job.userId}/video/${project.id}/thumb_phase0/${createdBrief.id}/variant_${variant.variantType}.png`;

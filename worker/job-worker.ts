@@ -28,7 +28,7 @@ import { runThumbnailsStage } from "./stages/thumbnails";
 import { runPostersStage } from "./stages/posters";
 import { runPrepareFramesStage } from "./stages/prepare-frames";
 import { OUTPUT_TYPE_TRANSCRIPT, PLATFORM_JOB_LEVEL } from "../lib/job-output-types";
-import { JOB_NAME_CHANNEL_SCRAPE, JOB_NAME_PREPARE_FRAMES, JOB_NAME_THUMBNAIL_GENERATE } from "../lib/queue";
+import { JOB_NAME_CHANNEL_SCRAPE, JOB_NAME_PREPARE_FRAMES, JOB_NAME_THUMBNAIL_GENERATE, jobsQueue } from "../lib/queue";
 import { userFacingStorageErrorMessage } from "../lib/storage";
 import { runThumbnailGenerationJobStage } from "./stages/thumbnail-generation-job";
 import { runChannelScrapeJobStage } from "./stages/channel-scrape";
@@ -51,6 +51,40 @@ async function hasTranscript(jobId: string): Promise<boolean> {
     },
   });
   return out != null && (out.payload as { segments?: unknown[] } | null)?.segments?.length != null;
+}
+
+async function maybeAutoEnqueueTrackBThumbnailJob(jobId: string): Promise<void> {
+  const jobRecord = await prisma.job.findUnique({
+    where: { id: jobId },
+    select: { projectId: true, project: { select: { userId: true, sourceStorageKey: true } }, config: true },
+  });
+  if (!jobRecord?.projectId || !jobRecord.project?.userId || !jobRecord.project.sourceStorageKey) return;
+  const config = (jobRecord.config ?? {}) as { outputTypes?: string[] };
+  const requested = Array.isArray(config.outputTypes) ? config.outputTypes : [];
+  const wantsThumbnailTrack = requested.includes("thumbnails") || requested.includes("posters");
+  if (!wantsThumbnailTrack) return;
+  if (!jobsQueue) return;
+
+  const existingActive = await prisma.thumbnailGenerationJob.findFirst({
+    where: {
+      projectId: jobRecord.projectId,
+      status: { in: ["queued", "extracting_frames", "scoring", "generating_brief", "composing"] },
+    },
+    select: { id: true },
+  });
+  if (existingActive) return;
+
+  const created = await prisma.thumbnailGenerationJob.create({
+    data: {
+      userId: jobRecord.project.userId,
+      projectId: jobRecord.projectId,
+      status: "queued",
+      progress: 0,
+      error: null,
+    },
+  });
+  await jobsQueue.add(JOB_NAME_THUMBNAIL_GENERATE, { thumbnailJobId: created.id }, { jobId: created.id });
+  console.log(`[${jobId}] Auto-enqueued Track B thumbnail job ${created.id}`);
 }
 
 const QUEUE_NAME = "jobs";
@@ -138,6 +172,8 @@ const worker = new Worker<{
 
       await runAnalysisStage(jobId);
       console.log(`[${jobId}] Chapters & moments saved to JobOutput`);
+      await maybeAutoEnqueueTrackBThumbnailJob(jobId);
+      console.log(`[${jobId}] Track B trigger check complete`);
 
       await prisma.job.update({
         where: { id: jobId },

@@ -43,14 +43,15 @@ const DEFAULT_FRAMES_PER_CHAPTER = 2;
  * Get timestamps (seconds) where scene changes occur via FFmpeg scene filter.
  * Optional: used when useSceneDetection is true.
  */
-export async function getSceneChangeTimes(sourcePath: string): Promise<number[]> {
+export async function getSceneChangeTimes(sourcePath: string, threshold = 0.3): Promise<number[]> {
   const ffmpegPath = getFfmpegPath();
-  // Scale to 320px width for faster decode; select='gt(scene,0.3)' triggers on scene change; showinfo prints pts_time to stderr
+  const safeThreshold = Number.isFinite(threshold) ? Math.max(0.05, Math.min(0.95, threshold)) : 0.3;
+  // Scale to 320px width for faster decode; select='gt(scene,X)' triggers on scene change; showinfo prints pts_time to stderr
   const args = [
     "-i",
     sourcePath,
     "-vf",
-    "scale=320:-1,select='gt(scene,0.3)',showinfo",
+    `scale=320:-1,select='gt(scene,${safeThreshold})',showinfo`,
     "-f",
     "null",
     "-",
