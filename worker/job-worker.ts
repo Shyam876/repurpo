@@ -28,8 +28,10 @@ import { runThumbnailsStage } from "./stages/thumbnails";
 import { runPostersStage } from "./stages/posters";
 import { runPrepareFramesStage } from "./stages/prepare-frames";
 import { OUTPUT_TYPE_TRANSCRIPT, PLATFORM_JOB_LEVEL } from "../lib/job-output-types";
-import { JOB_NAME_PREPARE_FRAMES } from "../lib/queue";
+import { JOB_NAME_CHANNEL_SCRAPE, JOB_NAME_PREPARE_FRAMES, JOB_NAME_THUMBNAIL_GENERATE } from "../lib/queue";
 import { userFacingStorageErrorMessage } from "../lib/storage";
+import { runThumbnailGenerationJobStage } from "./stages/thumbnail-generation-job";
+import { runChannelScrapeJobStage } from "./stages/channel-scrape";
 
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) {
@@ -53,7 +55,13 @@ async function hasTranscript(jobId: string): Promise<boolean> {
 
 const QUEUE_NAME = "jobs";
 
-const worker = new Worker<{ jobId?: string; projectId?: string; append?: boolean }>(
+const worker = new Worker<{
+  jobId?: string;
+  projectId?: string;
+  append?: boolean;
+  thumbnailJobId?: string;
+  channelScrapeJobId?: string;
+}>( 
   QUEUE_NAME,
   async (job) => {
     if (job.name === JOB_NAME_PREPARE_FRAMES) {
@@ -87,6 +95,22 @@ const worker = new Worker<{ jobId?: string; projectId?: string; append?: boolean
           }
         }
       }
+      return;
+    }
+
+    if (job.name === JOB_NAME_THUMBNAIL_GENERATE) {
+      const thumbnailJobId = job.data.thumbnailJobId;
+      if (!thumbnailJobId) throw new Error("Thumbnail generation job missing thumbnailJobId");
+      console.log(`[${thumbnailJobId}] Thumbnail generation job received`);
+      await runThumbnailGenerationJobStage(thumbnailJobId);
+      return;
+    }
+
+    if (job.name === JOB_NAME_CHANNEL_SCRAPE) {
+      const channelScrapeJobId = job.data.channelScrapeJobId;
+      if (!channelScrapeJobId) throw new Error("Channel scrape job missing channelScrapeJobId");
+      console.log(`[${channelScrapeJobId}] Channel scrape job received`);
+      await runChannelScrapeJobStage(channelScrapeJobId);
       return;
     }
 

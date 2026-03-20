@@ -34,8 +34,11 @@ export default async function SignupPage({
         <form
           action={async (formData: FormData) => {
             "use server";
-            const url = (formData.get("callbackUrl") as string) || "/dashboard";
-            await signIn("google", { redirectTo: url });
+            const callbackPath = "/api/v1/creator/channel/connect/callback";
+
+            // Let NextAuth handle the redirect after Google auth.
+            // This should call our connect callback so we can upsert `CreatorYoutubeConnection`.
+            await signIn("google", { redirectTo: callbackPath });
           }}
         >
           <input type="hidden" name="callbackUrl" value={callbackUrl} />

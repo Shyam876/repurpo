@@ -8,6 +8,8 @@ import {
   type ThumbnailStyleId,
 } from "@/lib/thumbnails/styles";
 
+export const runtime = "nodejs";
+
 const ALLOWED_THUMBNAIL_ROLES = ["foreground", "background", "primary"] as const;
 /** Max user-selected frames for thumbnails (foreground + background + primary combined). */
 const MAX_THUMBNAIL_FRAME_SELECTIONS = 8;

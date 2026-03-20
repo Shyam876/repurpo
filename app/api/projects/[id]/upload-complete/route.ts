@@ -5,6 +5,8 @@ import { requireAuth } from "@/lib/auth-server";
 import { s3 } from "@/lib/storage";
 import { jobsQueue, JOB_NAME_PREPARE_FRAMES } from "@/lib/queue";
 
+export const runtime = "nodejs";
+
 const BUCKET = process.env.S3_BUCKET;
 
 // POST /api/projects/[id]/upload-complete

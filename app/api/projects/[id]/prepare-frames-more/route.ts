@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
 import { jobsQueue, JOB_NAME_PREPARE_FRAMES } from "@/lib/queue";
 
+export const runtime = "nodejs";
+
 // POST /api/projects/[id]/prepare-frames-more — enqueue append of more candidate frames
 export async function POST(
   _req: NextRequest,

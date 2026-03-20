@@ -2,7 +2,9 @@ import { Queue } from "bullmq";
 
 type JobPayload =
   | { jobId: string }
-  | { projectId: string; append?: boolean };
+  | { projectId: string; append?: boolean }
+  | { thumbnailJobId: string }
+  | { channelScrapeJobId: string };
 
 const redisUrl = process.env.REDIS_URL;
 
@@ -49,5 +51,7 @@ if (process.env.NODE_ENV !== "test") {
 
 export const JOB_NAME_PROCESS = "processJob";
 export const JOB_NAME_PREPARE_FRAMES = "prepareFrames";
+export const JOB_NAME_THUMBNAIL_GENERATE = "generateThumbnailJob";
+export const JOB_NAME_CHANNEL_SCRAPE = "channelScrape";
 export { redisHostForLog };
 

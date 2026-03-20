@@ -65,6 +65,21 @@ model User {
   sessions      Session[]
   projects      Project[]
   creditLedger  CreditLedger[]
+
+  creatorTasteModels CreatorTasteModel[]
+  creatorTasteModelUpdateHistory CreatorTasteModelUpdateHistory[]
+  creatorReferenceThumbnails CreatorReferenceThumbnail[]
+  creatorThumbnailStyleAnalyses CreatorThumbnailStyleAnalysis[]
+  thumbnailGenerationJobs ThumbnailGenerationJob[]
+  thumbnailBriefs ThumbnailBrief[]
+  thumbnailVariants ThumbnailVariant[]
+  thumbnailSelectionEvents ThumbnailSelectionEvent[]
+  thumbnailSelectionAbandonmentEvents ThumbnailSelectionAbandonmentEvent[]
+  videoFrames VideoFrame[]
+  videoPhotos VideoPhoto[]
+
+  creatorYoutubeConnections CreatorYoutubeConnection[]
+  channelScrapeJobs ChannelScrapeJob[]
 }
 
 model Project {
@@ -86,6 +101,8 @@ model Project {
 
   user User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   jobs Job[]
+
+  thumbnailGenerationJobs ThumbnailGenerationJob[]
 
   @@index([userId])
 }
@@ -136,5 +153,438 @@ model CreditLedger {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId])
+}
+
+// ============================
+// Thumbnail Feature (Phase 0)
+// ============================
+
+enum ThumbnailVariantType {
+  safe
+  bold
+  curiosity_gap
+  minimal
+}
+
+enum ThumbnailEmotionTarget {
+  curiosity
+  shock
+  warmth
+  hype
+  authority
+}
+
+// "Launch enum" of templates/archetypes defined in docs/thumbnails/build_plan_full.md
+enum ThumbnailArchetype {
+  face_forward
+  text_dominant
+  split_panel
+  cinematic_wide
+  product_focus
+  curiosity_gap
+}
+
+enum ThumbnailJobStatus {
+  queued
+  extracting_frames
+  scoring
+  generating_brief
+  composing
+  complete
+  failed
+}
+
+model CreatorTasteModel {
+  id String @id @default(cuid())
+
+  userId String @unique
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  schemaVersion String @default("creator-taste-model-v1")
+
+  archetype ThumbnailArchetype
+  archetypeConfidence Float @default(0)
+
+  // These are learned/aggregated style parameters (weighted means / EMA targets).
+  // They are optional because taste model can be created even when confidence is low.
+  faceProminence Float?
+  textSizeRatio Float?
+  colourTemperature String?
+  contrastLevel String?
+  fontWeight String?
+
+  // Legacy/extra storage for future dimensions and debug metadata.
+  parameters Json?
+  dominantPalette String[] @default([])
+  sampleCount Int @default(0)
+  lastUpdated DateTime @default(now()) @updatedAt
+
+  source String? // channel_scrape | user_selection | explicit_pref
+
+  // After 3 consecutive selections for the same archetype, learning locks archetype.
+  archetypeLocked Boolean @default(false)
+  archetypeLockedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CreatorTasteModelUpdateHistory {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  source String? // channel_scrape | user_selection | explicit_pref
+  reason String?
+
+  // Captured for deterministic auditing.
+  beforeParams Json?
+  afterParams Json?
+  observed Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model ThumbnailGenerationJob {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // For this MVP repo, we treat "video" as the existing Project source video.
+  projectId String?
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  status ThumbnailJobStatus @default(queued)
+  progress Int? // 0–100
+  estimatedSecondsRemaining Int?
+  error String?
+
+  // Links created during the job lifecycle.
+  briefId String?
+
+  // Reverse relation to ThumbnailBrief.generationJob.
+  generationBriefs ThumbnailBrief[]
+
+  // Snapshot for deterministic reconstruction (doc expects variants[] when complete).
+  variantIds String[] @default([])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ThumbnailBrief {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  schemaVersion String
+
+  headlineText String
+  subText String?
+
+  emotionTarget ThumbnailEmotionTarget
+  archetype ThumbnailArchetype
+
+  // Parameters that affect text/background rendering.
+  faceProminence Float?
+  textSizeRatio Float?
+  colourTemperature String?
+  contrastLevel String?
+  fontWeight String?
+
+  // Where the composite subjects were sampled from.
+  primaryFrameId String?
+  primaryFrame VideoFrame? @relation("PrimaryFrame", fields: [primaryFrameId], references: [id], onDelete: SetNull)
+
+  secondaryFrameId String?
+  secondaryFrame VideoFrame? @relation("SecondaryFrame", fields: [secondaryFrameId], references: [id], onDelete: SetNull)
+
+  // Job that produced this brief (optional because briefs might be regenerated).
+  generationJobId String?
+  generationJob ThumbnailGenerationJob? @relation(fields: [generationJobId], references: [id], onDelete: SetNull)
+
+  // Variants (exactly 4 expected by contract).
+  variants ThumbnailVariant[]
+
+  // Selection logging for EMA/divergence logic.
+  selectionEvents ThumbnailSelectionEvent[]
+
+  // Abandonment soft-negative signals.
+  abandonmentEvents ThumbnailSelectionAbandonmentEvent[]
+
+  // Reverse relations for evidence scaffolding.
+  videoFrames VideoFrame[]
+  videoPhotos VideoPhoto[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model ThumbnailVariant {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  briefId String
+  brief ThumbnailBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+
+  variantType ThumbnailVariantType
+
+  // Evidence: which source frame was used to render this variant.
+  sourceFrameId String?
+  sourceFrame VideoFrame? @relation("VariantSourceFrame", fields: [sourceFrameId], references: [id], onDelete: SetNull)
+
+  // Snapshot of how Track C will/should render.
+  backgroundTreatment String? // solid | blur | ai_extend (not used in Phase 0)
+  renderTextColour String? // white | black
+  textSizeRatioOverride Float?
+  fontWeightOverride String?
+
+  // Storage of the final composed image(s).
+  imageStorageKey String?
+  imageContrastRatio Float? // computed at render time
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Selection history row(s)
+  selectionEvents ThumbnailSelectionEvent[]
+
+  @@index([userId])
+  @@index([briefId])
+
+  // Enforce exactly one persisted variant record per allowed type per brief.
+  @@unique([briefId, variantType])
+}
+
+model ThumbnailSelectionEvent {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  briefId String
+  brief ThumbnailBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+
+  variantId String
+  variant ThumbnailVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  selectedVariantType ThumbnailVariantType
+
+  // For future EMA/divergence logic.
+  source String? // user_selection | explicit_pref
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([briefId])
+}
+
+// Used for learning-loop "abandonment signals".
+model ThumbnailSelectionAbandonmentEvent {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  briefId String
+  brief ThumbnailBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+
+  // Soft-negative signal should be tracked per archetype.
+  archetype ThumbnailArchetype
+
+  source String? // selection_screen_abandonment
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([briefId])
+}
+
+model VideoFrame {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Candidate frames used to generate a brief.
+  briefId String?
+  brief ThumbnailBrief? @relation(fields: [briefId], references: [id], onDelete: SetNull)
+
+  timestampMs Int
+  storagePath String // S3 key
+  source String // extract_candidate | uploaded_photo | etc (Phase 0 uses extract_candidate)
+
+  sharpnessScore Float?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  primaryForBriefs ThumbnailBrief[] @relation("PrimaryFrame")
+  secondaryForBriefs ThumbnailBrief[] @relation("SecondaryFrame")
+  variantsFromFrames ThumbnailVariant[] @relation("VariantSourceFrame")
+
+  @@index([userId])
+  @@index([briefId])
+  @@index([briefId, sharpnessScore])
+}
+
+model VideoPhoto {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  briefId String?
+  brief ThumbnailBrief? @relation(fields: [briefId], references: [id], onDelete: SetNull)
+
+  storagePath String
+  source String // uploaded_photo (Phase 0 does not populate)
+
+  score Float?
+  faceDetected Boolean?
+  qualityWarning String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([briefId])
+}
+
+// ============================
+// YouTube Connect + Scrape (Phase 1.1)
+// ============================
+
+enum CreatorYoutubeTokenStatus {
+  valid
+  missing_refresh
+  needs_reauth
+}
+
+enum ChannelScrapeJobStatus {
+  queued
+  scraping
+  complete
+  failed
+  skipped
+}
+
+model CreatorYoutubeConnection {
+  id String @id @default(cuid())
+
+  userId String @unique
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  youtubeChannelId String?
+
+  // OAuth tokens (used by the worker to call YouTube APIs).
+  // Note: store only on the server; never return to clients.
+  accessToken String? @db.Text
+  refreshToken String? @db.Text
+  tokenExpiresAt Int?
+  scope String?
+
+  tokenStatus CreatorYoutubeTokenStatus @default(missing_refresh)
+
+  connectedAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  lastScrapedAt DateTime?
+
+  channelScrapeJobs ChannelScrapeJob[]
+}
+
+model ChannelScrapeJob {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  connectionId String?
+  connection CreatorYoutubeConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+
+  youtubeChannelId String?
+
+  status ChannelScrapeJobStatus @default(queued)
+  progress Int? // 0-100
+  estimatedSecondsRemaining Int?
+  error String?
+
+  startedAt DateTime?
+  completedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================
+// Track A (Phase 1 — taste model)
+// ============================
+
+model CreatorReferenceThumbnail {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // YouTube Data API video id for the reference thumbnail.
+  videoId String
+
+  // S3 key. Null when the worker could not find a usable thumbnail URL.
+  storageKey String?
+
+  // maxres | high | missing
+  thumbnailSource String
+
+  downloadedAt DateTime @default(now())
+  hasCustomThumbnail Boolean @default(false)
+
+  // Vision analysis caching/progress
+  analysisStatus String? // pending | complete | error | skipped
+  analysisSchemaVersion String?
+  analyzedAt DateTime?
+  analysisError String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, videoId])
+  @@index([userId])
+}
+
+model CreatorThumbnailStyleAnalysis {
+  id String @id @default(cuid())
+
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  videoId String
+  analysisSchemaVersion String
+
+  // Normalized, runtime-validated vision output.
+  archetype ThumbnailArchetype
+  faceProminence Float
+  textSizeRatio Float
+  colourTemperature String
+  contrastLevel String
+  fontWeight String
+  emotion ThumbnailEmotionTarget
+  dominantColors String[] // hex strings: #RRGGBB
+
+  analyzedAt DateTime @default(now())
+  rawProviderResponse Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, videoId, analysisSchemaVersion])
   @@index([userId])
 }

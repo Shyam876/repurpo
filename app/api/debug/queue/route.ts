@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { jobsQueue, redisHostForLog } from "@/lib/queue";
 
+export const runtime = "nodejs";
+
 /**
  * GET /api/debug/queue
  * Use this to verify the Next.js app has Redis configured the same as the worker.

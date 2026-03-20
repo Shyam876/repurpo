@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { ProjectTitleField } from "./ProjectTitleField";
 import { UploadSection } from "./UploadSection";
 import { JobConfigForm } from "./JobConfigForm";
+import { ThumbnailV1Panel } from "./ThumbnailV1Panel";
 
 export default async function ProjectPage({
   params,
@@ -52,7 +53,10 @@ export default async function ProjectPage({
       />
 
       {project.sourceStorageKey && (
-        <JobConfigForm projectId={project.id} />
+        <>
+          <ThumbnailV1Panel projectId={project.id} />
+          <JobConfigForm projectId={project.id} />
+        </>
       )}
 
       <div className="mt-8 text-sm text-zinc-500">
