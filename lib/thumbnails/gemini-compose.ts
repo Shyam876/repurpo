@@ -28,18 +28,20 @@ export interface GeminiComposeOptions {
 }
 
 /**
- * Build the composition prompt: explicit foreground/background roles so the model
- * blends naturally and preserves faces.
+ * Build the composition prompt: foreground/background roles, face preservation,
+ * space for caption, optional objects from title, and catchy caption text.
  */
 function buildComposePrompt(headline: string, style?: string): string {
   const stylePhrase = style ? getStylePromptPrefix(style) : "";
+  const title = headline.trim();
   return [
-    "Create a single thumbnail image (16:9) that combines the images I provided.",
-    "The FIRST image(s) are the FOREGROUND (person/subject). The NEXT image(s) are the BACKGROUND (e.g. screen or scene).",
-    "Place the foreground subject naturally in front of or over the background. Blend them so it looks like one coherent scene, not pasted.",
-    "Preserve all faces and people exactly as they appear in the foreground image(s). Do not alter or redraw faces.",
+    "Create a single 16:9 thumbnail that combines the images I provided.",
+    "The FIRST image(s) are the FOREGROUND (people or main subjects). The NEXT image(s) are the BACKGROUND (scene or setting).",
+    "Place the foreground people and objects onto the background so the composition leaves clear space for a text caption (e.g. lower third, top bar, or an uncluttered area). Blend them into one coherent scene.",
+    "Preserve every face exactly as in the foreground image(s)—do not alter or redraw faces. Bodies and poses may be adjusted or repositioned to fit the layout and leave room for caption.",
+    "If the title or theme suggests specific objects or elements (e.g. a product, symbol, or prop), add them where they fit naturally.",
     stylePhrase,
-    `Theme or headline for the thumbnail: ${headline.trim()}.`,
+    `Title to use as the caption: \"${title}\". Render this title as the caption on the thumbnail in a catchy way: bold, readable text that stands out (e.g. striking font, contrast, or placement). The caption should be the main takeaway of the thumbnail.`,
   ]
     .filter(Boolean)
     .join(" ");

@@ -12,7 +12,8 @@
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
     "worker": "ts-node --project tsconfig.worker.json worker/job-worker.ts",
-    "s3-get-object": "ts-node --project tsconfig.worker.json -r dotenv/config worker/s3-get-object.ts"
+    "s3-get-object": "ts-node --project tsconfig.worker.json -r dotenv/config worker/s3-get-object.ts",
+    "rough:thumbnails": "ts-node --project tsconfig.worker.json -r dotenv/config worker/rough-thumbnails.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.32.1",
