@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
-import { getDownloadUrl } from "@/lib/storage";
-
-const VARIANT_ORDER = ["safe", "bold", "curiosity_gap", "minimal"] as const;
+import { buildThumbnailVariantsV1Payload } from "@/lib/thumbnail/api/thumbnailJobResponseV1";
 
 export async function GET(
   _req: NextRequest,
@@ -35,14 +33,18 @@ export async function GET(
 
   if (!job) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+  const base: Record<string, unknown> = {
+    job_id: job.id,
+    id: job.id,
+    status: job.status,
+    progress: job.progress ?? 0,
+    estimated_seconds_remaining: job.estimatedSecondsRemaining ?? null,
+    error: job.error ?? null,
+    variants: null,
+  };
+
   if (job.status !== "complete" || !job.briefId) {
-    return NextResponse.json({
-      id: job.id,
-      status: job.status,
-      progress: job.progress ?? 0,
-      estimatedSecondsRemaining: job.estimatedSecondsRemaining ?? null,
-      error: job.error ?? null,
-    });
+    return NextResponse.json(base);
   }
 
   const brief = await prisma.thumbnailBrief.findUnique({
@@ -57,21 +59,18 @@ export async function GET(
   });
 
   if (!brief) {
-    // Deterministic fallback: if status claims complete but brief missing, treat as failed.
     return NextResponse.json({
-      id: job.id,
+      ...base,
       status: "failed",
       progress: 100,
-      estimatedSecondsRemaining: null,
+      estimated_seconds_remaining: null,
       error: "Brief missing for completed thumbnail job",
-      variants: [],
+      variants: null,
     });
   }
 
   const variantsFromDb = await prisma.thumbnailVariant.findMany({
-    where: {
-      briefId: brief.id,
-    },
+    where: { briefId: brief.id },
     select: {
       id: true,
       variantType: true,
@@ -79,49 +78,24 @@ export async function GET(
       imageContrastRatio: true,
       headlineTextOverride: true,
       subTextOverride: true,
+      renders: { select: { format: true, storageKey: true } },
     },
   });
 
-  const variantsFiltered = job.variantIds?.length
-    ? variantsFromDb.filter((v) => job.variantIds.includes(v.id))
-    : variantsFromDb;
-
-  const variantsInOrder = job.variantIds?.length
-    ? variantsFiltered.sort((a, b) => job.variantIds.indexOf(a.id) - job.variantIds.indexOf(b.id))
-    : variantsFiltered.sort((a, b) => {
-        const ia = VARIANT_ORDER.indexOf(a.variantType as any);
-        const ib = VARIANT_ORDER.indexOf(b.variantType as any);
-        return ia - ib;
-      });
-
-  const variants = await Promise.all(
-    variantsInOrder.map(async (v) => {
-      let imageUrl: string | undefined;
-      if (v.imageStorageKey) {
-        try {
-          imageUrl = await getDownloadUrl({ key: v.imageStorageKey, expiresInSeconds: 60 * 60 });
-        } catch {
-          imageUrl = undefined;
-        }
-      }
-      return {
-        id: v.id,
-        variantType: v.variantType,
-        imageUrl,
-        imageContrastRatio: v.imageContrastRatio ?? null,
-        headlineText: v.headlineTextOverride ?? brief.headlineText,
-        subText: v.subTextOverride ?? brief.subText,
-      };
-    })
-  );
+  const variants = buildThumbnailVariantsV1Payload({
+    briefId: brief.id,
+    archetype: brief.archetype,
+    headlineText: brief.headlineText,
+    variantIdsOrdered: job.variantIds ?? [],
+    rows: variantsFromDb,
+  });
 
   return NextResponse.json({
-    id: job.id,
+    ...base,
     status: job.status,
     progress: job.progress ?? 100,
-    estimatedSecondsRemaining: job.estimatedSecondsRemaining ?? null,
+    estimated_seconds_remaining: job.estimatedSecondsRemaining ?? 0,
     error: job.error ?? null,
     variants,
   });
 }
-

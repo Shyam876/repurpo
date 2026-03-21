@@ -7,6 +7,7 @@ import {
   DEFAULT_THUMBNAIL_STYLE,
   type ThumbnailStyleId,
 } from "@/lib/thumbnails/styles";
+import { isLegacyProcessJobThumbnailsDisabled } from "@/lib/thumbnail/feature-flags";
 
 export const runtime = "nodejs";
 
@@ -100,6 +101,17 @@ export async function POST(
   if (platforms.length === 0 || outputTypes.length === 0) {
     return NextResponse.json(
       { error: "platforms[] and outputTypes[] are required and cannot be empty" },
+      { status: 400 }
+    );
+  }
+
+  if (isLegacyProcessJobThumbnailsDisabled() && outputTypes.includes("thumbnails")) {
+    return NextResponse.json(
+      {
+        error:
+          "Legacy processJob thumbnails are disabled (THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE). Use Track B/C: open the project page and run Thumbnail v1 (POST /api/v1/thumbnails/generate with video_id).",
+        code: "LEGACY_THUMBNAILS_DISABLED",
+      },
       { status: 400 }
     );
   }

@@ -1,0 +1,145 @@
+openapi: 3.0.3
+info:
+  title: Repurpo Thumbnail API (v1)
+  version: "1.0"
+  description: |
+    Track B/C thumbnail generation, taste model, and channel scrape.
+    Auth: NextAuth session cookie (see docs/api/authentication.md).
+
+servers:
+  - url: /api/v1
+
+paths:
+  /public/config:
+    get:
+      summary: Public UI flags (no auth)
+      responses:
+        "200":
+          description: Feature flags for client
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  thumbnail_legacy_process_job_disabled:
+                    type: boolean
+
+  /thumbnails/generate:
+    post:
+      summary: Start thumbnail generation job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [video_id]
+              properties:
+                video_id:
+                  type: string
+                  description: Project id (video container) for this app
+                projectId:
+                  type: string
+                  description: Alias for video_id
+      responses:
+        "201":
+          description: Job created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id: { type: string }
+                  jobId: { type: string }
+
+  /thumbnails/job/{job_id}:
+    get:
+      summary: Poll job status (§7.4)
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Job state; variants only when status is complete
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThumbnailJobStatus"
+
+  /thumbnails/video/{video_id}:
+    get:
+      summary: List variants from latest completed job for this video (project id)
+      parameters:
+        - name: video_id
+          in: path
+          required: true
+          schema: { type: string }
+
+  /thumbnails/{variant_id}/preview:
+    get:
+      summary: Redirect to signed S3 URL for YouTube-sized render (same-origin img src)
+      parameters:
+        - name: variant_id
+          in: path
+          required: true
+          schema: { type: string }
+
+  /thumbnails/{variant_id}/download:
+    get:
+      summary: Signed URL for format
+      parameters:
+        - name: variant_id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [youtube, instagram, linkedin]
+
+components:
+  schemas:
+    ThumbnailJobStatus:
+      type: object
+      properties:
+        job_id: { type: string }
+        id: { type: string }
+        status:
+          type: string
+          enum:
+            - queued
+            - extracting_frames
+            - scoring
+            - generating_brief
+            - composing
+            - complete
+            - failed
+        progress: { type: number }
+        estimated_seconds_remaining:
+          type: number
+          nullable: true
+          description: Seconds remaining; null if unknown
+        error:
+          type: string
+          nullable: true
+        variants:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/ThumbnailVariantV1"
+
+    ThumbnailVariantV1:
+      type: object
+      properties:
+        variant_id: { type: string }
+        type:
+          type: string
+          enum: [safe, bold, curiosity_gap, minimal]
+        preview_url: { type: string }
+        download_url: { type: string }
+        headline_text: { type: string }
+        archetype: { type: string }
+        brief_id: { type: string }

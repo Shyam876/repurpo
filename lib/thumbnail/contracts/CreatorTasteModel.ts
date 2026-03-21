@@ -23,6 +23,7 @@ export const CreatorTasteModelSchema = z
     colour_temperature: z.string().trim().optional(),
     contrast_level: z.string().trim().optional(),
     font_weight: z.string().trim().optional(),
+    font_family: z.string().trim().optional(),
 
     dominant_palette: z.array(z.string().regex(/^#([0-9a-fA-F]{6})$/)).max(5).optional(),
 

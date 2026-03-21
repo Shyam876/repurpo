@@ -18,6 +18,7 @@ export function mapCreatorTasteModelToContract(tm: CreatorTasteModel): CreatorTa
     colour_temperature: tm.colourTemperature ?? undefined,
     contrast_level: tm.contrastLevel ?? undefined,
     font_weight: tm.fontWeight ?? undefined,
+    font_family: tm.fontFamily ?? undefined,
 
     dominant_palette: tm.dominantPalette?.length ? tm.dominantPalette : undefined,
     sample_count: tm.sampleCount ?? undefined,

@@ -73,6 +73,22 @@ export function StatusClient({ initialJob }: Props) {
   const [outputs, setOutputs] = useState<JobOutputs | null>(null);
   const [isPolling, setIsPolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [legacyProcessJobThumbnailsDisabled, setLegacyProcessJobThumbnailsDisabled] =
+    useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/v1/public/config", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { thumbnail_legacy_process_job_disabled?: boolean } | null) => {
+        if (cancelled || !data?.thumbnail_legacy_process_job_disabled) return;
+        setLegacyProcessJobThumbnailsDisabled(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (job.status === "completed" || job.status === "failed") {
@@ -348,9 +364,24 @@ export function StatusClient({ initialJob }: Props) {
                   </ul>
                 </div>
               ) : null}
-              {outputs.thumbnails?.concepts?.length ? (
+              {legacyProcessJobThumbnailsDisabled ? (
+                <div className="rounded border border-zinc-700/80 bg-zinc-900/40 px-3 py-2 text-sm text-zinc-400">
+                  <p>
+                    Legacy <strong className="text-zinc-300">process-job thumbnails</strong> are disabled
+                    for this deployment. Use{" "}
+                    <strong className="text-zinc-300">Thumbnail v1 (Track B/C)</strong> on the project
+                    page instead.
+                  </p>
+                  <a
+                    href={`/project/${job.projectId}`}
+                    className="mt-2 inline-block text-emerald-400 underline hover:text-emerald-300"
+                  >
+                    Open project → Thumbnail Flow (v1)
+                  </a>
+                </div>
+              ) : outputs.thumbnails?.concepts?.length ? (
                 <div>
-                  <h3 className="text-sm font-medium text-zinc-300">Thumbnails</h3>
+                  <h3 className="text-sm font-medium text-zinc-300">Thumbnails (legacy)</h3>
                   <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
                     {outputs.thumbnails.concepts.map((thumb, i) => (
                       <div key={i} className="rounded border border-zinc-700/80 bg-zinc-900/50 overflow-hidden">

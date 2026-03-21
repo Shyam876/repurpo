@@ -20,13 +20,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { projectId } = body as { projectId?: string };
-  if (!projectId || typeof projectId !== "string") {
-    return NextResponse.json({ error: "projectId is required" }, { status: 400 });
+  const raw = body as { video_id?: unknown; projectId?: unknown };
+  const videoId =
+    typeof raw.video_id === "string" && raw.video_id.trim()
+      ? raw.video_id.trim()
+      : typeof raw.projectId === "string" && raw.projectId.trim()
+        ? raw.projectId.trim()
+        : null;
+  if (!videoId) {
+    return NextResponse.json(
+      { error: "video_id is required (alias: projectId for backwards compatibility)" },
+      { status: 400 }
+    );
   }
 
   const project = await prisma.project.findFirst({
-    where: { id: projectId, userId },
+    where: { id: videoId, userId },
     select: { id: true, sourceStorageKey: true, durationSeconds: true, title: true },
   });
 
@@ -66,6 +75,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Failed to enqueue thumbnail job" }, { status: 500 });
   }
 
-  return NextResponse.json({ jobId: thumbnailJob.id }, { status: 201 });
+  return NextResponse.json({ job_id: thumbnailJob.id, jobId: thumbnailJob.id }, { status: 201 });
 }
 

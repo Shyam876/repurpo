@@ -241,6 +241,49 @@ export async function downloadToFile(options: {
 }
 
 /**
+ * Read an entire S3 object into memory (e.g. thumbnail preview proxy — small PNGs).
+ */
+export async function getObjectBuffer(options: {
+  key: string;
+  bucket?: string;
+}): Promise<{ buffer: Buffer; contentType: string | undefined }> {
+  const bucket = options.bucket ?? BUCKET;
+  if (!bucket) {
+    throw new Error("S3_BUCKET is not configured");
+  }
+
+  const command = new GetObjectCommand({
+    Bucket: bucket,
+    Key: options.key,
+  });
+
+  const requestUrl = buildS3RequestUrl(bucket, options.key);
+  return withRetry(
+    async () => {
+      const response = await s3.send(command);
+      const body = response.Body;
+      if (!body) {
+        throw new Error(`S3 object empty or not found: ${options.key}`);
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of body as Readable) {
+        chunks.push(Buffer.from(chunk));
+      }
+      return {
+        buffer: Buffer.concat(chunks),
+        contentType: response.ContentType,
+      };
+    },
+    {
+      label: "S3 getObjectBuffer",
+      maxAttempts: DOWNLOAD_RETRY_ATTEMPTS,
+      baseMs: DOWNLOAD_RETRY_BASE_MS,
+      requestUrl,
+    }
+  );
+}
+
+/**
  * Upload a buffer or string to S3 from server/worker.
  * Key convention for job outputs: e.g. jobs/{jobId}/outputs/captions/main.srt
  */

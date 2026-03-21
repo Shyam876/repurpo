@@ -33,6 +33,13 @@ This document is an end-to-end implementation roadmap to replace the current thu
 - **Quality gates** must be enforced at boundaries (contract validation, text rendering, contrast, AI enhancement scoping).
 - **Internal tool first** rollout is required by the doc (feature-flag the new composer/selection flow).
 
+### Execution plan documents (deep dives)
+
+- Phase 1 (Track A): `docs/thumbnails/phase1_trackA_implementation_checklist.md`
+- Phase 2 (Track B): `docs/thumbnails/phase2_trackB_execution_plan.md`
+- Phase 3 (Track C): `docs/thumbnails/phase3_trackC_execution_plan.md`
+- **Phase 4 (Integration): `docs/thumbnails/phase4_integration_execution_plan.md`** — API §7, hybrid job `download_url`, staging gate, cutover, risks
+
 ---
 
 ## Phase 0 — Foundations (Week 1)
@@ -387,45 +394,60 @@ Acceptance criteria:
 
 ## Phase 4 — Integration (Weeks 5–6): API contracts + Track convergence + cutover
 
+**Full execution plan (decisions, milestones, §7.4 hybrid URLs, scope, checklist):** [`docs/thumbnails/phase4_integration_execution_plan.md`](phase4_integration_execution_plan.md)
+
+Phase 4 is where the three tracks **converge** (`thumbnail_feature_plan.docx` §2.2, §11 Wk 5–6): §7 APIs live, staging end-to-end passes, then **cutover** from the legacy thumbnail path.
+
+### Phase 4 — Locked decisions (summary)
+
+Aligned to the architecture doc and Phase 3 outputs:
+
+1. **Identifiers:** Use **`video_id`** in API contracts and paths as in §7; map from internal IDs in one documented place.
+2. **Job `variants` + downloads:** **`preview_url`** for grid; **`download_url`** in **`GET .../job/{job_id}`** = signed URL for **YouTube 1280×720** (§7.4 “full res”). **Instagram** and **LinkedIn** formats via **`GET .../{variant_id}/download?format=instagram|linkedin`** (optional `format=youtube` for one code path). Avoids three expiring URLs on every poll while keeping Phase 3 multi-format exports.
+3. **Selection UI:** Phase 4 ships **minimal** grid + select + async taste update + downloads; **full** doc UI (2×2 labels, regenerate cap, etc.) is **Phase 5** (§5 below).
+4. **Cold-start onboarding:** **Not in Phase 4** (defer to Phase 6.1); connect/scrape/taste still run when applicable.
+5. **`POST .../channel/rescrape`:** Enforce **weekly cap**, **cache**, and **backoff** on quota errors (doc risks).
+
 ### 4.1 Implement thumbnail API contract (exact endpoints)
 Tasks:
 Generation endpoints:
 1. `POST /api/v1/thumbnails/generate`
-   - returns `job_id`
+   - body includes **`video_id`**; enforce **ownership**; returns **`job_id`**
 2. `GET /api/v1/thumbnails/job/{job_id}`
-   - returns:
-     - status in doc’s set
-     - progress + remaining time
-     - variants array when complete
-3. `GET /api/v1/thumbnails/{video_id}`
-   - list variants
+   - returns **§7.4** shape:
+     - `status` in doc’s set (`queued` → `extracting_frames` → `scoring` → `generating_brief` → `composing` → `complete` | `failed`)
+     - `progress`, `estimated_seconds_remaining`
+     - `variants` when `complete` (each variant: `variant_id`, `type`, `preview_url`, **`download_url` = YouTube full-res**, `headline_text`, `archetype`, `brief_id`)
+     - `error` on failure
+3. `GET /api/v1/thumbnails/video/{video_id}`
+   - list variants (ownership); `video_id` is the project id in this app
 4. `POST /api/v1/thumbnails/{variant_id}/select`
-   - triggers taste update (EMA etc.)
+   - triggers **async** taste update (EMA, lock rules, etc.)
 5. `POST /api/v1/thumbnails/{variant_id}/text`
-   - update headline/sub_text on the variant without full regen
+   - update headline/sub_text on the variant **without full brief regen** (Track C re-render)
 6. `GET /api/v1/thumbnails/{variant_id}/download?format=youtube|instagram|linkedin`
-   - returns signed URLs to the 3 formats
+   - signed URLs for all **three** Phase 3 formats
 
 Taste model endpoints:
 1. `GET /api/v1/creator/taste-model`
-2. `PATCH /api/v1/creator/taste-model` (explicit preferences override)
+2. `PATCH /api/v1/creator/taste-model` (explicit preferences override; `explicit_pref` not overwritten by learning)
 3. `POST /api/v1/creator/taste-model/reset`
-4. `GET /api/v1/creator/taste-model/history`
+4. `GET /api/v1/creator/taste-model/history` (debug; internal-first OK)
 
 Channel ingestion endpoints:
 1. `POST /api/v1/creator/channel/connect`
 2. `GET /api/v1/creator/channel/scrape-status`
-3. `POST /api/v1/creator/channel/rescrape`
+3. `POST /api/v1/creator/channel/rescrape` (**quota-safe** — see Phase 4 decisions above)
 
 Acceptance criteria:
-- Endpoints and response shapes match the architecture doc.
+- Endpoints and response shapes match **`thumbnail_feature_plan.docx` §7–§7.4** and the **hybrid download** rule in [`phase4_integration_execution_plan.md`](phase4_integration_execution_plan.md).
 
 ### 4.2 Wire Track A/B/C end-to-end
 Tasks:
 Implement doc end-to-end steps:
 1. Signup/connect:
    - channel scrape runs background
-   - taste model populated within ~2 minutes
+   - taste model populated within ~2 minutes (when scrape succeeds)
 2. Upload:
    - frames extraction + scoring start after upload completes
    - photos optionally injected
@@ -434,17 +456,19 @@ Implement doc end-to-end steps:
 4. Composition:
    - deterministic layout + text rendering + optional background extension
    - generate 4 variants
-5. Selection UI:
-   - show 4 variants in grid
-   - selection logged + taste update asynchronous
-   - downloads available in all formats
+5. **Minimal** selection UI (Phase 4):
+   - show variants in a grid
+   - selection logged + taste update **asynchronous**
+   - downloads for **all formats** (job `download_url` + download route for IG/LI)
+
+Cross-cutting verification on this path: YouTube cache/cap/backoff, worker-based heavy work, vision cache, contrast + background-extension rules (see [`phase4_integration_execution_plan.md`](phase4_integration_execution_plan.md) §8).
 
 Acceptance criteria:
-- Full loop works in staging with real videos and real taste model data.
+- Full loop works in **staging** with real videos and real taste model data (**integration gate** in doc §11).
 
 ### 4.3 Cutover from old thumbnail pipeline
 Tasks:
-1. Keep the old pipeline only while new architecture is validated
+1. Keep the old pipeline only while new architecture is validated (feature-flag or parallel run).
 2. After Track C + selection + learning loop works:
    - disable old thumbnail generation
    - ensure UI consumes new endpoints/variants

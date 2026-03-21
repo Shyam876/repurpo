@@ -31,6 +31,7 @@ import { composeTrackCVariant } from "../../lib/thumbnail/render/trackc-composer
 import { renderThumbnailVariantImage } from "../../lib/thumbnail/render/render-variant";
 import { scoreCandidateAssets, type CandidateAsset } from "../../lib/thumbnail/trackb/frame-scoring";
 import { generateThumbnailBrief } from "../../lib/thumbnail/trackb/strategy-generator";
+import { logThumbnailObs } from "../../lib/observability/thumbnail-events";
 
 const execFileAsync = promisify(execFile);
 
@@ -765,6 +766,13 @@ export async function runThumbnailGenerationJobStage(
         error: null,
       },
     });
+
+    logThumbnailObs("thumbnail_job_complete", {
+      thumbnailJobId,
+      userId: job.userId,
+      projectId: job.projectId ?? "",
+      briefId: createdBrief.id,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await prisma.thumbnailGenerationJob.update({
@@ -773,6 +781,12 @@ export async function runThumbnailGenerationJobStage(
         status: "failed",
         error: message.slice(0, 1000),
       },
+    });
+    logThumbnailObs("thumbnail_job_failed", {
+      thumbnailJobId,
+      userId: job.userId,
+      projectId: job.projectId ?? "",
+      error: message.slice(0, 500),
     });
     throw err;
   } finally {

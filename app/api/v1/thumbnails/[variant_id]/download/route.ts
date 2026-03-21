@@ -41,10 +41,12 @@ export async function GET(
 
   const url = await getDownloadUrl({ key: render.storageKey, expiresInSeconds: 60 * 60 });
   return NextResponse.json({
+    variant_id: variant.id,
     variantId: variant.id,
     format,
     width: render.width,
     height: render.height,
+    download_url: url,
     downloadUrl: url,
   });
 }

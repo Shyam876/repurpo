@@ -21,22 +21,32 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { projectId, contentType } = body as { projectId?: string; contentType?: string };
-  if (!projectId || typeof projectId !== "string") {
-    return NextResponse.json({ error: "projectId is required" }, { status: 400 });
+  const raw = body as { video_id?: unknown; projectId?: unknown; contentType?: unknown };
+  const videoId =
+    typeof raw.video_id === "string" && raw.video_id.trim()
+      ? raw.video_id.trim()
+      : typeof raw.projectId === "string" && raw.projectId.trim()
+        ? raw.projectId.trim()
+        : null;
+  const contentType = typeof raw.contentType === "string" ? raw.contentType : "";
+  if (!videoId) {
+    return NextResponse.json(
+      { error: "video_id is required (alias: projectId)" },
+      { status: 400 }
+    );
   }
   if (!contentType || !ALLOWED_CONTENT_TYPES.has(contentType)) {
     return NextResponse.json({ error: "contentType must be image/jpeg, image/png, or image/webp" }, { status: 400 });
   }
 
   const project = await prisma.project.findFirst({
-    where: { id: projectId, userId },
+    where: { id: videoId, userId },
     select: { id: true },
   });
   if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
 
   const currentCount = await prisma.videoPhoto.count({
-    where: { userId, source: `uploaded_photo:${projectId}` },
+    where: { userId, source: `uploaded_photo:${videoId}` },
   });
   if (currentCount >= MAX_PHOTOS_PER_PROJECT) {
     return NextResponse.json({ error: `Max ${MAX_PHOTOS_PER_PROJECT} photos per project` }, { status: 400 });
@@ -46,8 +56,8 @@ export async function POST(req: NextRequest) {
   const photo = await prisma.videoPhoto.create({
     data: {
       userId,
-      source: `uploaded_photo:${projectId}`,
-      storagePath: `creator/${userId}/video/${projectId}/photos/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`,
+      source: `uploaded_photo:${videoId}`,
+      storagePath: `creator/${userId}/video/${videoId}/photos/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`,
       qualityWarning: "pending_analysis",
     },
   });

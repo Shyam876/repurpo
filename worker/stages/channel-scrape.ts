@@ -17,6 +17,7 @@ import { prisma } from "../../lib/db";
 import { downloadToFile, uploadBuffer } from "../../lib/storage";
 import { analyzeCreatorThumbnailStyleFromImageBase64 } from "../../lib/thumbnail/analyze/analyze-creator-thumbnail-style";
 import { CREATOR_THUMBNAIL_STYLE_ANALYSIS_SCHEMA_VERSION } from "../../lib/thumbnail/contracts/CreatorThumbnailStyleAnalysis";
+import { logThumbnailObs } from "../../lib/observability/thumbnail-events";
 import { aggregateCreatorTasteModelFromChannelScrape } from "../../lib/thumbnail/aggregate/aggregate-creator-taste-model-from-channel-scrape";
 import type { ThumbnailArchetype, ThumbnailEmotionTarget } from "../../lib/thumbnail/contracts/ThumbnailBrief";
 
@@ -648,15 +649,26 @@ export async function runChannelScrapeJobStage(channelScrapeJobId: string): Prom
         error: null,
       },
     });
+
+    logThumbnailObs("channel_scrape_complete", {
+      channelScrapeJobId,
+      userId: job.userId,
+    });
   } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
     await prisma.channelScrapeJob.update({
       where: { id: channelScrapeJobId },
       data: {
         status: ChannelScrapeJobStatus.failed,
-        error: err instanceof Error ? err.message : String(err),
+        error: errMsg,
         completedAt: safeNow(),
         progress: 0,
       },
+    });
+    logThumbnailObs("channel_scrape_failed", {
+      channelScrapeJobId,
+      userId: job.userId,
+      error: errMsg.slice(0, 500),
     });
   } finally {
     try {

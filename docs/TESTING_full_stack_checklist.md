@@ -75,15 +75,18 @@ npx tsc --noEmit
 npm run lint
 ```
 
-**End-to-end DB validation (Track A + artifact pipeline + Track B/C thumbnails)** — dumps all linked tables for a user and one or more projects:
+**End-to-end DB validation (Track A + artifact pipeline + Track B/C thumbnails + Phase 4 gate)** — dumps all linked tables for a user and one or more projects:
 
 ```bash
 npm run db:validate-e2e -- <userId> <projectId> [projectId...]
 # Example:
 # npm run db:validate-e2e -- cmn018qz9000013539m1h9hpy cmn01lxrd0001r0fnn4ho9rd1
+
+# Phase 4 smoke only (§7.4 + multi-format renders — skips large Track A / global dumps):
+npm run db:validate-e2e -- <userId> <projectId> --phase4-only
 ```
 
-Uses `scripts/validate-e2e-data.ts` (covers `CreatorYoutubeConnection`, `ChannelScrapeJob`, `CreatorTasteModel`, `CreatorTasteModelUpdateHistory`, `CreatorReferenceThumbnail`, `CreatorThumbnailStyleAnalysis`, `Project`, `ArtifactPipelineRun`, `Job`, `JobOutput`, `ThumbnailGenerationJob`, `ThumbnailBrief`, `ThumbnailVariant`, `ThumbnailVariantRender`, `ThumbnailSelectionEvent`, `ThumbnailSelectionAbandonmentEvent`, `VideoFrame`, `VideoPhoto`, `CreditLedger`, `Account`, `Session`). Per project it prints a **thumbnail flow differentiator** (heuristic: `VideoPhoto` rows vs `ThumbnailBrief.useUploadedPhoto` / `photoId` vs per-job `trackb:` frames) to separate **generate v1 from video** vs **reference uploads**. Set `NODE_ENV=production` to silence Prisma query logging from `lib/db.ts`.
+Uses `scripts/validate-e2e-data.ts` (covers `CreatorYoutubeConnection`, `ChannelScrapeJob`, `CreatorTasteModel`, `CreatorTasteModelUpdateHistory`, `CreatorReferenceThumbnail`, `CreatorThumbnailStyleAnalysis`, `Project`, `ArtifactPipelineRun`, `Job`, `JobOutput`, `ThumbnailGenerationJob`, `ThumbnailBrief`, `ThumbnailVariant`, `ThumbnailVariantRender`, `ThumbnailSelectionEvent`, `ThumbnailSelectionAbandonmentEvent`, `VideoFrame`, `VideoPhoto`, `CreditLedger`, `Account`, `Session`). Per project it prints a **thumbnail flow differentiator** (heuristic: `VideoPhoto` rows vs `ThumbnailBrief.useUploadedPhoto` / `photoId` vs per-job `trackb:` frames) to separate **generate v1 from video** vs **reference uploads**. **Phase 4:** for each project, validates the latest **completed** `ThumbnailGenerationJob` + brief — four variant types, **YouTube** asset (`imageStorageKey` or `youtube` render), and **Instagram** / **LinkedIn** `ThumbnailVariantRender` rows (matches `docs/thumbnails/phase4_integration_execution_plan.md` multi-format expectations). The final summary line includes `phase4=ok` or `phase4=no (reason)`. Set `NODE_ENV=production` to silence Prisma query logging from `lib/db.ts`.
 
 ---
 
@@ -160,9 +163,10 @@ After a thumbnail v1 job completes (section 6), pick **“Select variant”** on
 
 ```http
 POST /api/v1/thumbnails/generate
-{ "projectId": "<id>" }
+{ "video_id": "<projectId>" }
 
 GET /api/v1/thumbnails/job/<thumbnailJobId>
+GET /api/v1/public/config
 ```
 
 ### Env matrix (restart worker after changes)
@@ -185,10 +189,11 @@ GET /api/v1/thumbnails/job/<thumbnailJobId>
 
 - If **artifact pipeline already completed** for the project, worker should log **Tier A+B cloned** and **skip** ASR/analysis/copy/captions, then continue clips / thumbnails / posters.
 
-### Legacy Gemini stage
+### Legacy Gemini stage + Phase 4 cutover
 
 - Default: `runThumbnailsStage` may run if `thumbnails` in config.
-- Set **`THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE=true`** on worker → legacy stage skipped; you rely on **Thumbnail v1** for Track B/C.
+- Set **`THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE=true`** (app + worker env) → legacy stage skipped; **`POST /api/projects/[id]/job`** returns **400** if the client sends **`thumbnails`** in `outputTypes`.
+- **`GET /api/v1/public/config`** returns `{ thumbnail_legacy_process_job_disabled: true }` — **JobConfigForm** hides the legacy thumbnails checkbox and **job status page** hides legacy thumbnail grids (points users to Thumbnail v1 on the project page).
 
 ### Auto Track B enqueue
 
@@ -228,6 +233,7 @@ npm run db:wipe -- --yes       # TRUNCATE all public tables (keeps _prisma_migra
 - [ ] `npx prisma migrate deploy` applied (includes **`ChannelScrapeJob.forceRefresh`**, artifact pipeline tables).
 - [ ] Upload → artifact UI shows progress → completes or retry works.
 - [ ] Thumbnail v1 → completes → variants visible → select variant → taste API reflects update.
+- [ ] With **`THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE=true`**: `GET /api/v1/public/config` → `thumbnail_legacy_process_job_disabled: true`; starting a process job **with thumbnails** fails with `LEGACY_THUMBNAILS_DISABLED`.
 - [ ] Dashboard YouTube connect opens OAuth; scrape runs or skips with clear DB state.
 - [ ] Process job with prior artifact completion logs **clone** and skips duplicate ASR when expected.
 
@@ -240,6 +246,9 @@ npm run db:wipe -- --yes       # TRUNCATE all public tables (keeps _prisma_migra
 - `docs/thumbnails/phase1_trackA_implementation_checklist.md` — Track A  
 - `docs/thumbnails/phase2_trackB_execution_plan.md` — Track B  
 - `docs/thumbnails/phase3_trackC_execution_plan.md` — Track C  
+- `docs/thumbnails/phase4_integration_execution_plan.md` — Phase 4 integration + cutover  
+- `docs/api/openapi-v1-thumbnails.yaml` — OpenAPI fragment for v1 thumbnails  
+- `docs/api/authentication.md` — session vs Bearer  
 
 ---
 

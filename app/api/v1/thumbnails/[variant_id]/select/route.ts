@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
 import type { ThumbnailVariantType } from "@/lib/thumbnail/contracts/ThumbnailBrief";
+import { logThumbnailObs } from "@/lib/observability/thumbnail-events";
 import { applySelectionToTasteModel, type TasteModelSelectionSource } from "@/lib/thumbnail/learning/applySelectionToTasteModel";
 import { mapCreatorTasteModelToContract } from "@/lib/thumbnail/serialize/mapCreatorTasteModelToContract";
 
@@ -52,12 +53,20 @@ export async function POST(
     },
   });
 
+  // Await learning for a consistent response; doc "async" = taste work is not on the UI critical path.
   await applySelectionToTasteModel({
     userId,
     briefId: selectionEvent.briefId,
     variantId: selectionEvent.variantId,
     selectedVariantType: selectionEvent.selectedVariantType,
     source,
+  });
+
+  logThumbnailObs("variant_selected", {
+    userId,
+    variantId: selectionEvent.variantId,
+    briefId: selectionEvent.briefId,
+    variantType: String(selectionEvent.selectedVariantType),
   });
 
   const tm = await prisma.creatorTasteModel.findUnique({ where: { userId } });

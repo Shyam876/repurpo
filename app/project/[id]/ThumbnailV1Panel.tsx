@@ -2,23 +2,29 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+type ThumbnailVariantV1 = {
+  variant_id: string;
+  type: string;
+  preview_url: string;
+  download_url: string;
+  headline_text: string;
+  archetype: string;
+  brief_id: string;
+};
+
 type ThumbnailJobStatusResponse = {
-  id: string;
+  job_id?: string;
+  id?: string;
   status: string;
   progress?: number | null;
+  estimated_seconds_remaining?: number | null;
   estimatedSecondsRemaining?: number | null;
   error?: string | null;
-  variants?: Array<{
-    id: string;
-    variantType: string;
-    imageUrl?: string;
-    imageContrastRatio?: number | null;
-    headlineText?: string;
-    subText?: string | null;
-  }>;
+  variants?: ThumbnailVariantV1[] | null;
 };
 
 type Props = {
+  /** Project id — API `video_id` (Phase 4). */
   projectId: string;
 };
 
@@ -81,13 +87,13 @@ export function ThumbnailV1Panel({ projectId }: Props) {
       const res = await fetch("/api/v1/thumbnails/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId }),
+        body: JSON.stringify({ video_id: projectId }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error((data.error as string) || "Failed to start thumbnail generation");
       }
-      const nextJobId = (data as { jobId?: string }).jobId;
+      const nextJobId = (data as { job_id?: string; jobId?: string }).job_id ?? (data as { jobId?: string }).jobId;
       if (!nextJobId) throw new Error("No thumbnail job id returned");
       setJobId(nextJobId);
 
@@ -134,7 +140,7 @@ export function ThumbnailV1Panel({ projectId }: Props) {
         const startRes = await fetch("/api/v1/thumbnails/photos/upload-url", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId, contentType }),
+          body: JSON.stringify({ video_id: projectId, contentType }),
         });
         const startData = await startRes.json().catch(() => ({}));
         if (!startRes.ok) {
@@ -175,13 +181,30 @@ export function ThumbnailV1Panel({ projectId }: Props) {
     }
   }
 
-  const variants = useMemo(() => status?.variants ?? [], [status]);
+  const variants = useMemo(() => status?.variants ?? [], [status?.variants]);
+
+  async function openFormatDownload(variantId: string, format: "instagram" | "linkedin") {
+    try {
+      const res = await fetch(`/api/v1/thumbnails/${variantId}/download?format=${format}`);
+      const data = (await res.json()) as { download_url?: string; downloadUrl?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || "Download failed");
+      }
+      const url = data.download_url ?? data.downloadUrl;
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      setSelectionMessage(e instanceof Error ? e.message : "Download failed");
+    }
+  }
+
+  const estRemaining =
+    status?.estimated_seconds_remaining ?? status?.estimatedSecondsRemaining ?? null;
 
   return (
     <section className="mt-8 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
       <h2 className="text-lg font-semibold text-zinc-100">Thumbnail Flow (v1)</h2>
       <p className="mt-2 text-sm text-zinc-400">
-        Track B/C: generate, poll job status, optional reference photos, and variant selection (updates your taste
+        Track B/C: generate, poll job status (§7.4), optional reference photos, and variant selection (updates your taste
         model). Best results when{" "}
         <strong className="font-medium text-zinc-300">Understand your video</strong> above has finished so a
         transcript exists — or after you run the main processing job from the kit below.
@@ -246,7 +269,7 @@ export function ThumbnailV1Panel({ projectId }: Props) {
         <div className="mt-3 text-sm text-zinc-300">
           <span className="font-medium">Status:</span> {status.status}
           {typeof status.progress === "number" ? ` (${status.progress}%)` : ""}
-          {status.estimatedSecondsRemaining != null ? ` · ~${status.estimatedSecondsRemaining}s left` : ""}
+          {estRemaining != null ? ` · ~${estRemaining}s left` : ""}
         </div>
       ) : null}
 
@@ -256,30 +279,54 @@ export function ThumbnailV1Panel({ projectId }: Props) {
       {variants.length > 0 ? (
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           {variants.map((v) => (
-            <div key={v.id} className="rounded border border-zinc-700 bg-zinc-900/50 p-2">
-              {v.imageUrl ? (
-                <a href={v.imageUrl} target="_blank" rel="noopener noreferrer" className="block">
-                  <img src={v.imageUrl} alt={v.headlineText ?? v.variantType} className="w-full aspect-video rounded object-cover" />
+            <div key={v.variant_id} className="rounded border border-zinc-700 bg-zinc-900/50 p-2">
+              {v.preview_url ? (
+                <a href={v.preview_url} target="_blank" rel="noopener noreferrer" className="block">
+                  <img src={v.preview_url} alt={v.headline_text ?? v.type} className="w-full aspect-video rounded object-cover" />
                 </a>
               ) : (
                 <div className="w-full aspect-video rounded bg-zinc-800" />
               )}
               <div className="mt-2">
-                <p className="text-xs uppercase text-zinc-500">{v.variantType}</p>
-                <p className="text-sm text-zinc-300 line-clamp-2">{v.headlineText ?? "—"}</p>
-                <p className="text-xs text-zinc-500">
-                  Contrast: {v.imageContrastRatio != null ? v.imageContrastRatio.toFixed(2) : "—"}
-                </p>
+                <p className="text-xs uppercase text-zinc-500">{v.type}</p>
+                <p className="text-sm text-zinc-300 line-clamp-2">{v.headline_text ?? "—"}</p>
+                <p className="text-xs text-zinc-500">archetype: {v.archetype}</p>
+                <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                  {v.download_url ? (
+                    <a
+                      href={v.download_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+                    >
+                      YouTube 1280×720
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => void openFormatDownload(v.variant_id, "instagram")}
+                    className="rounded bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+                  >
+                    Instagram
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openFormatDownload(v.variant_id, "linkedin")}
+                    className="rounded bg-zinc-800 px-2 py-1 text-zinc-200 hover:bg-zinc-700"
+                  >
+                    LinkedIn
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => handleSelectVariant(v.id)}
+                  onClick={() => handleSelectVariant(v.variant_id)}
                   className={`mt-2 rounded px-3 py-1 text-xs font-medium ${
-                    selectedVariantId === v.id
+                    selectedVariantId === v.variant_id
                       ? "bg-emerald-600 text-emerald-100"
                       : "bg-zinc-700 text-zinc-100 hover:bg-zinc-600"
                   }`}
                 >
-                  {selectedVariantId === v.id ? "Selected" : "Select variant"}
+                  {selectedVariantId === v.variant_id ? "Selected" : "Select variant"}
                 </button>
               </div>
             </div>
@@ -291,4 +338,3 @@ export function ThumbnailV1Panel({ projectId }: Props) {
     </section>
   );
 }
-

@@ -1,11 +1,15 @@
 /**
  * End-to-end DB validation for Track A (taste/scrape), artifact pipeline (Tier A+B),
- * and Track B/C thumbnails — all Prisma models wired to those phases.
+ * Track B/C thumbnails (Phases 1–3), and the Phase 4 integration gate (§7.4 + multi-format renders).
  *
  * @see docs/TESTING_full_stack_checklist.md
  *
  * Usage:
- *   npx ts-node --project tsconfig.worker.json -r dotenv/config scripts/validate-e2e-data.ts <userId> <projectId> [more project IDs…]
+ *   npm run db:validate-e2e -- <userId> <projectId> [projectId…]
+ *   npx ts-node --project tsconfig.worker.json -r dotenv/config scripts/validate-e2e-data.ts <userId> <projectId> [projectId…]
+ *
+ * Optional flags (before positional args):
+ *   --phase4-only   Only run user lookup + Phase 4 gate per project (faster smoke for §7.4 / multi-format).
  *
  * Optional: NODE_ENV=production to silence Prisma query logs from lib/db.ts
  */
@@ -580,6 +584,123 @@ async function printThumbnailFlowDifferentiator(projectId: string, userId: strin
   );
 }
 
+const EXPECTED_VARIANT_TYPES = ["safe", "bold", "curiosity_gap", "minimal"] as const;
+
+/**
+ * Phase 4 exit gate (DB side): latest completed ThumbnailGenerationJob for this project should have
+ * a brief with four variants and YouTube + Instagram + LinkedIn renders (Track C multi-format).
+ * Mirrors `GET /api/v1/thumbnails/video/{video_id}` / job poll prerequisites.
+ */
+async function validatePhase4Integration(projectId: string, userId: string) {
+  section(`PHASE 4 — Integration gate (§7.4 + multi-format) — ${projectId}`);
+
+  const latestComplete = await prisma.thumbnailGenerationJob.findFirst({
+    where: {
+      projectId,
+      userId,
+      status: "complete",
+      briefId: { not: null },
+    },
+    orderBy: { updatedAt: "desc" },
+    select: {
+      id: true,
+      briefId: true,
+      variantIds: true,
+      status: true,
+      updatedAt: true,
+      error: true,
+    },
+  });
+
+  if (!latestComplete?.briefId) {
+    console.log("  ⚠ No completed ThumbnailGenerationJob with briefId for this project.");
+    console.log("    Phase 4 API poll (`GET …/thumbnails/job/{id}`) will not return variants until a job completes.");
+    return { ok: false as const, reason: "no_complete_job" };
+  }
+
+  sub("Latest complete thumbnail job", latestComplete.id);
+  sub("updatedAt", latestComplete.updatedAt.toISOString());
+  if (latestComplete.error) sub("job.error (should be empty)", latestComplete.error.slice(0, 80));
+
+  const brief = await prisma.thumbnailBrief.findFirst({
+    where: { id: latestComplete.briefId, userId },
+    include: {
+      variants: {
+        include: { renders: true },
+        orderBy: { variantType: "asc" },
+      },
+    },
+  });
+
+  if (!brief) {
+    console.log("  ❌ ThumbnailBrief missing or wrong userId (briefId on job is stale).");
+    return { ok: false as const, reason: "brief_missing" };
+  }
+
+  sub("ThumbnailBrief", brief.id);
+  sub("sourceProjectId", brief.sourceProjectId ?? "—");
+  sub("generationJobId", brief.generationJobId ?? "—");
+
+  const types = brief.variants.map((v) => v.variantType);
+  const missingTypes = EXPECTED_VARIANT_TYPES.filter((t) => !types.includes(t));
+  const extraTypes = types.filter((t) => !EXPECTED_VARIANT_TYPES.includes(t as (typeof EXPECTED_VARIANT_TYPES)[number]));
+
+  console.log(`\n  Variants: ${brief.variants.length} (expected ${EXPECTED_VARIANT_TYPES.length} types)`);
+  if (missingTypes.length) console.log(`    ⚠ Missing types: ${missingTypes.join(", ")}`);
+  if (extraTypes.length) console.log(`    ⚠ Unexpected types: ${extraTypes.join(", ")}`);
+
+  const vidSnap = latestComplete.variantIds ?? [];
+  if (vidSnap.length > 0) {
+    const briefIds = new Set(brief.variants.map((v) => v.id));
+    const orphanOnJob = vidSnap.filter((id) => !briefIds.has(id));
+    const missingFromSnap = brief.variants.filter((v) => !vidSnap.includes(v.id));
+    if (orphanOnJob.length) {
+      console.log(`    ⚠ job.variantIds references ids not on brief: ${orphanOnJob.length}`);
+    }
+    if (missingFromSnap.length) {
+      console.log(`    ⚠ brief variants not listed in job.variantIds: ${missingFromSnap.length} (builder may fall back)`);
+    }
+  }
+
+  let allFormatsOk = true;
+  for (const v of brief.variants) {
+    const byFormat = new Map(v.renders.map((r) => [r.format, r]));
+    const y = byFormat.get("youtube");
+    const ig = byFormat.get("instagram");
+    const li = byFormat.get("linkedin");
+    const hasYoutubeAsset = Boolean(y?.storageKey ?? v.imageStorageKey);
+    const igOk = Boolean(ig?.storageKey);
+    const liOk = Boolean(li?.storageKey);
+
+    const rowOk = hasYoutubeAsset && igOk && liOk;
+    if (!rowOk) allFormatsOk = false;
+
+    const mark = rowOk ? "✓" : "⚠";
+    console.log(
+      `    ${mark} ${v.variantType} youtube=${hasYoutubeAsset ? "asset" : "—"} ig=${igOk ? "ok" : "—"} li=${liOk ? "ok" : "—"} imageKey=${v.imageStorageKey ? "yes" : "—"}`
+    );
+    if (!hasYoutubeAsset) {
+      console.log(`      (preview_url / §7.4 download need youtube render or imageStorageKey)`);
+    }
+  }
+
+  const selectionForBrief = await prisma.thumbnailSelectionEvent.count({
+    where: { userId, briefId: brief.id },
+  });
+  console.log(`\n  ThumbnailSelectionEvent for this brief: ${selectionForBrief} (learning loop smoke)`);
+
+  if (missingTypes.length === 0 && extraTypes.length === 0 && brief.variants.length === 4 && allFormatsOk) {
+    console.log("\n  ✓ Phase 4 DB gate: 4 variants × 3 formats + YouTube asset path looks good.");
+    return { ok: true as const, reason: "ok" };
+  }
+
+  console.log("\n  ⚠ Phase 4 DB gate: incomplete (see warnings above).");
+  return {
+    ok: false as const,
+    reason: !allFormatsOk ? "missing_renders" : "variant_mismatch",
+  };
+}
+
 async function validateProjectCredits(projectId: string, userId: string) {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
@@ -621,7 +742,11 @@ async function validateProjectCredits(projectId: string, userId: string) {
   }
 }
 
-async function validateProject(projectId: string, userId: string, label: string) {
+async function validateProject(
+  projectId: string,
+  userId: string,
+  label: string
+): Promise<{ phase4: Awaited<ReturnType<typeof validatePhase4Integration>> | null }> {
   section(`${label} — ${projectId}`);
 
   const project = await prisma.project.findFirst({
@@ -646,7 +771,7 @@ async function validateProject(projectId: string, userId: string, label: string)
 
   if (!project) {
     console.log("  ❌ Project not found or wrong userId.");
-    return;
+    return { phase4: null };
   }
 
   console.log("  Project");
@@ -676,6 +801,9 @@ async function validateProject(projectId: string, userId: string, label: string)
 
   await validateProjectFramesAndPhotos(projectId, userId);
   await validateProjectCredits(projectId, userId);
+
+  const phase4 = await validatePhase4Integration(projectId, userId);
+  return { phase4 };
 }
 
 async function validateUserAccounts(userId: string) {
@@ -714,21 +842,60 @@ async function validateUserAccounts(userId: string) {
 }
 
 async function main() {
-  const args = process.argv.slice(2);
+  const raw = process.argv.slice(2);
+  const phase4Only = raw.includes("--phase4-only");
+  const args = raw.filter((a) => a !== "--phase4-only");
   const userId = args[0];
   const projectIds = args.slice(1);
+
   if (!userId || projectIds.length === 0) {
-    console.error("Usage: ts-node scripts/validate-e2e-data.ts <userId> <projectId> [projectId...]");
+    console.error(
+      "Usage: npm run db:validate-e2e -- <userId> <projectId> [projectId...] [--phase4-only]"
+    );
+    console.error("       --phase4-only  Skip Track A / artifact dumps; only Phase 4 §7.4 + multi-format gate.");
     process.exit(1);
+  }
+
+  if (phase4Only) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true },
+    });
+    if (!user) {
+      console.error("❌ User not found.");
+      process.exit(1);
+    }
+    section("PHASE 4 ONLY (user + project ownership)");
+    sub("userId", user.id);
+    sub("email", user.email ?? "—");
+
+    for (const pid of projectIds) {
+      const p = await prisma.project.findFirst({
+        where: { id: pid, userId },
+        select: { id: true, title: true },
+      });
+      if (!p) {
+        console.log(`\n  ❌ Project ${pid}: not found or does not belong to this user.`);
+        continue;
+      }
+      sub("project", `${p.title ?? "(no title)"} (${p.id})`);
+      await validatePhase4Integration(pid, userId);
+    }
+
+    await prisma.$disconnect();
+    console.log(`\n${"=".repeat(64)}\nDone (phase 4 only).\n`);
+    return;
   }
 
   await validateUserAccounts(userId);
   await validateUserTrackA(userId);
   await validateUserThumbnailGlobals(userId);
 
+  const phase4ByProject = new Map<string, Awaited<ReturnType<typeof validatePhase4Integration>> | null>();
   let i = 1;
   for (const pid of projectIds) {
-    await validateProject(pid, userId, `PROJECT ${i}`);
+    const { phase4 } = await validateProject(pid, userId, `PROJECT ${i}`);
+    phase4ByProject.set(pid, phase4);
     i += 1;
   }
 
@@ -747,8 +914,11 @@ async function main() {
     });
     const tjobs = await prisma.thumbnailGenerationJob.findMany({ where: { projectId: pid } });
     const allComplete = tjobs.length > 0 && tjobs.every((t) => t.status === "complete");
+    const p4 = phase4ByProject.get(pid);
+    const p4Line =
+      p4 == null ? "n/a" : p4.ok ? "ok" : `no (${p4.reason})`;
     console.log(
-      `  ${pid.slice(0, 12)}… project=${Boolean(p)} artifact=${art?.status ?? "none"} thumbJobs=${tjobs.length} allComplete=${allComplete}`
+      `  ${pid.slice(0, 12)}… project=${Boolean(p)} artifact=${art?.status ?? "none"} thumbJobs=${tjobs.length} allComplete=${allComplete} phase4=${p4Line}`
     );
   }
 

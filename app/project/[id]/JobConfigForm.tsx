@@ -95,14 +95,35 @@ export function JobConfigForm({ projectId, initialAnalysisComplete }: Props) {
   const [loadMoreMessage, setLoadMoreMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** When true, legacy processJob thumbnails are disabled server-side — hide option (Phase 4 cutover). */
+  const [legacyProcessJobThumbnailsDisabled, setLegacyProcessJobThumbnailsDisabled] =
+    useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/v1/public/config", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { thumbnail_legacy_process_job_disabled?: boolean } | null) => {
+        if (cancelled || !data) return;
+        if (data.thumbnail_legacy_process_job_disabled) {
+          setLegacyProcessJobThumbnailsDisabled(true);
+          setSelectedOutputTypes((prev) => prev.filter((t) => t !== "thumbnails"));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const wantsThumbnailsOrPosters =
     selectedOutputTypes.includes("thumbnails") ||
     selectedOutputTypes.includes("posters");
 
-  const outputTypeChoices = initialAnalysisComplete
+  const outputTypeChoices = (initialAnalysisComplete
     ? OUTPUT_TYPES_AFTER_INITIAL_ANALYSIS
-    : [...OUTPUT_TYPE_IDS];
+    : [...OUTPUT_TYPE_IDS]
+  ).filter((type) => !(legacyProcessJobThumbnailsDisabled && type === "thumbnails"));
 
   const formLocked = !initialAnalysisComplete;
 
@@ -268,6 +289,15 @@ export function JobConfigForm({ projectId, initialAnalysisComplete }: Props) {
           section after <span className="text-amber-100">Understand your video</span> finishes
           (transcript, chapters, captions, copy). If analysis failed, retry from that section
           first.
+        </div>
+      )}
+      {legacyProcessJobThumbnailsDisabled && (
+        <div className="mt-4 rounded-lg border border-zinc-700 bg-zinc-900/50 px-3 py-2 text-sm text-zinc-300">
+          <strong className="font-medium text-zinc-200">Thumbnail v1 (Track B/C)</strong> — legacy
+          process-job thumbnails are disabled. Use the{" "}
+          <strong className="text-zinc-100">Thumbnail Flow (v1)</strong> section on this project page
+          (or <code className="text-xs text-emerald-400/90">POST /api/v1/thumbnails/generate</code> with{" "}
+          <code className="text-xs text-emerald-400/90">video_id</code>).
         </div>
       )}
 
