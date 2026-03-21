@@ -27,6 +27,7 @@ import {
   type ThumbnailVariantType,
 } from "../../lib/thumbnail/contracts/ThumbnailBrief";
 import { mapCreatorTasteModelToContract } from "../../lib/thumbnail/serialize/mapCreatorTasteModelToContract";
+import { composeTrackCVariant } from "../../lib/thumbnail/render/trackc-composer";
 import { renderThumbnailVariantImage } from "../../lib/thumbnail/render/render-variant";
 import { scoreCandidateAssets, type CandidateAsset } from "../../lib/thumbnail/trackb/frame-scoring";
 import { generateThumbnailBrief } from "../../lib/thumbnail/trackb/strategy-generator";
@@ -133,6 +134,10 @@ function confidenceRoles(archetypeConfidence: number): Record<ThumbnailVariantTy
   return { safe: "on_brand", bold: "contrast", curiosity_gap: "experimental", minimal: "contrast" };
 }
 
+function clamp01(n: number): number {
+  return Math.max(0, Math.min(1, n));
+}
+
 export async function runThumbnailGenerationJobStage(
   thumbnailJobId: string
 ): Promise<void> {
@@ -187,49 +192,106 @@ export async function runThumbnailGenerationJobStage(
       durationSeconds = await getVideoDurationSeconds(videoPath);
     }
 
-    const transcriptJobOutput = await prisma.jobOutput.findFirst({
+    // Prefer transcript on the main process job (not the artifact-pipeline root job) so Tier A+B
+    // clone + processJob outputs stay consistent. Fall back to any job (e.g. artifact-only).
+    let transcriptJobOutput = await prisma.jobOutput.findFirst({
       where: {
         outputType: OUTPUT_TYPE_TRANSCRIPT,
         platform: PLATFORM_JOB_LEVEL,
         job: {
           projectId: project.id,
           createdAt: { lte: job.createdAt },
+          parentJobId: null,
+          pipelineRootFor: { is: null },
         },
       },
       orderBy: { createdAt: "desc" },
       select: { jobId: true, payload: true },
     });
     if (!transcriptJobOutput) {
-      throw new Error("Track B requires transcript-ready job artifacts, but no project job exists");
-    }
-    const sourceJobId = transcriptJobOutput.jobId;
-    const [transcriptOut, chaptersOut, momentsOut] = await Promise.all([
-      Promise.resolve(transcriptJobOutput),
-      prisma.jobOutput.findUnique({
+      transcriptJobOutput = await prisma.jobOutput.findFirst({
         where: {
-          jobId_outputType_platform: {
-            jobId: sourceJobId,
-            outputType: OUTPUT_TYPE_ANALYSIS_CHAPTERS,
-            platform: PLATFORM_JOB_LEVEL,
+          outputType: OUTPUT_TYPE_TRANSCRIPT,
+          platform: PLATFORM_JOB_LEVEL,
+          job: {
+            projectId: project.id,
+            createdAt: { lte: job.createdAt },
+            parentJobId: null,
           },
         },
-      }),
-      prisma.jobOutput.findUnique({
-        where: {
-          jobId_outputType_platform: {
-            jobId: sourceJobId,
-            outputType: OUTPUT_TYPE_ANALYSIS_MOMENTS,
-            platform: PLATFORM_JOB_LEVEL,
-          },
-        },
-      }),
-    ]);
-    if (!transcriptOut) {
-      throw new Error("Track B can only run after transcript exists");
+        orderBy: { createdAt: "desc" },
+        select: { jobId: true, payload: true },
+      });
     }
-    const transcriptPayload = transcriptOut.payload as unknown as TranscriptPayload;
-    const chaptersPayload = (chaptersOut?.payload ?? null) as AnalysisChaptersPayload | null;
-    const momentsPayload = (momentsOut?.payload ?? null) as AnalysisMomentsPayload | null;
+    let sourceJobId: string;
+    let transcriptPayload: TranscriptPayload;
+    let chaptersPayload: AnalysisChaptersPayload | null;
+    let momentsPayload: AnalysisMomentsPayload | null;
+
+    if (transcriptJobOutput) {
+      sourceJobId = transcriptJobOutput.jobId;
+      const [chaptersOut, momentsOut] = await Promise.all([
+        prisma.jobOutput.findUnique({
+          where: {
+            jobId_outputType_platform: {
+              jobId: sourceJobId,
+              outputType: OUTPUT_TYPE_ANALYSIS_CHAPTERS,
+              platform: PLATFORM_JOB_LEVEL,
+            },
+          },
+        }),
+        prisma.jobOutput.findUnique({
+          where: {
+            jobId_outputType_platform: {
+              jobId: sourceJobId,
+              outputType: OUTPUT_TYPE_ANALYSIS_MOMENTS,
+              platform: PLATFORM_JOB_LEVEL,
+            },
+          },
+        }),
+      ]);
+      transcriptPayload = transcriptJobOutput.payload as unknown as TranscriptPayload;
+      chaptersPayload = (chaptersOut?.payload ?? null) as AnalysisChaptersPayload | null;
+      momentsPayload = (momentsOut?.payload ?? null) as AnalysisMomentsPayload | null;
+    } else {
+      const requireTranscript =
+        process.env.THUMBNAIL_REQUIRE_TRANSCRIPT?.trim().toLowerCase() === "true";
+      if (requireTranscript) {
+        const msg =
+          "No transcript for this project. Finish upload + artifact pipeline or process job first (or disable THUMBNAIL_REQUIRE_TRANSCRIPT).";
+        await setJobStatus({ thumbnailJobId, status: "failed", error: msg });
+        throw new Error(msg);
+      }
+
+      // Fresh-project fallback: allow thumbnail generation to proceed without pre-existing
+      // transcript/analysis artifacts. We use deterministic empty payloads and still
+      // create a source Job row so Track B evidence outputs remain relationally valid.
+      console.warn(
+        `[thumbnail ${thumbnailJobId}] No transcript JobOutput for project ${project.id}; using empty transcript fallback`
+      );
+      const sourceJob = await prisma.job.create({
+        data: {
+          projectId: project.id,
+          status: "completed",
+          config: { outputTypes: ["thumbnails"], platforms: [] },
+          startedAt: new Date(),
+          completedAt: new Date(),
+        },
+        select: { id: true },
+      });
+      sourceJobId = sourceJob.id;
+      transcriptPayload = { segments: [] };
+      chaptersPayload = null;
+      momentsPayload = null;
+      await prisma.jobOutput.create({
+        data: {
+          jobId: sourceJobId,
+          outputType: OUTPUT_TYPE_TRANSCRIPT,
+          platform: PLATFORM_JOB_LEVEL,
+          payload: transcriptPayload as unknown as object,
+        },
+      });
+    }
 
     // Retry-safe idempotency: remove any candidate rows from prior attempts for this thumbnail job.
     await prisma.videoFrame.deleteMany({
@@ -446,6 +508,7 @@ export async function runThumbnailGenerationJobStage(
         textSizeRatio: brief.text_size_ratio ?? null,
         colourTemperature: brief.colour_temperature ?? null,
         contrastLevel: brief.contrast_level ?? null,
+        fontFamily: brief.font_family ?? null,
         fontWeight: brief.font_weight ?? null,
         topicTags: brief.topic_tags ?? [],
         useUploadedPhoto: brief.use_uploaded_photo ?? false,
@@ -518,16 +581,18 @@ export async function runThumbnailGenerationJobStage(
                   : null,
             textSizeRatioOverride:
               roleMap[variantType] === "contrast"
-                ? Math.min(1.5, (brief.text_size_ratio ?? 1.0) + 0.2)
+                ? clamp01((brief.text_size_ratio ?? 0.6) + 0.2)
                 : roleMap[variantType] === "experimental"
-                  ? Math.max(0.5, (brief.text_size_ratio ?? 1.0) - 0.15)
+                  ? clamp01((brief.text_size_ratio ?? 0.6) - 0.15)
                   : brief.text_size_ratio ?? null,
             fontWeightOverride:
               roleMap[variantType] === "on_brand"
                 ? brief.font_weight ?? null
                 : roleMap[variantType] === "contrast"
                   ? "black"
-                  : "semibold",
+                  : "regular",
+            headlineTextOverride: null,
+            subTextOverride: null,
             imageStorageKey: null,
             imageContrastRatio: null,
           },
@@ -552,40 +617,140 @@ export async function runThumbnailGenerationJobStage(
     if (!primaryAsset) throw new Error("No primary asset available for rendering");
     const primaryFrameLocalPath = primaryAsset.localPath;
 
+    // Default: deterministic Track C on. Set THUMBNAIL_TRACKC_ENABLED=false to use legacy Sharp renderer.
+    const trackCFlag = process.env.THUMBNAIL_TRACKC_ENABLED?.trim().toLowerCase();
+    const trackCLegacy =
+      trackCFlag === "false" || trackCFlag === "0" || trackCFlag === "no" || trackCFlag === "off";
+    const trackCEnabled = !trackCLegacy;
     for (const variant of variants) {
-      const renderResult = await renderThumbnailVariantImage({
-        sourceImagePath: primaryFrameLocalPath,
-        headlineText: brief.headline_text,
-        subText: brief.sub_text,
+      const headlineForVariant = variant.headlineTextOverride ?? brief.headline_text;
+      const subTextForVariant = variant.subTextOverride ?? brief.sub_text;
+      if (!trackCEnabled) {
+        const legacy = await renderThumbnailVariantImage({
+          sourceImagePath: primaryFrameLocalPath,
+          headlineText: headlineForVariant,
+          subText: subTextForVariant ?? undefined,
+          variantType: variant.variantType as ThumbnailVariantType,
+          backgroundTreatmentOverride:
+            variant.backgroundTreatment === "solid" || variant.backgroundTreatment === "blur"
+              ? variant.backgroundTreatment
+              : undefined,
+          textSizeRatioOverride: variant.textSizeRatioOverride ?? undefined,
+          fontFamilyOverride: brief.font_family ?? undefined,
+          fontWeightOverride: variant.fontWeightOverride ?? brief.font_weight ?? undefined,
+          renderTextColourOverride:
+            variant.renderTextColour === "white" || variant.renderTextColour === "black"
+              ? variant.renderTextColour
+              : undefined,
+          colourTemperatureOverride: (brief.colour_temperature as "warm" | "neutral" | "cool" | undefined) ?? undefined,
+          contrastLevelOverride: (brief.contrast_level as "low" | "medium" | "high" | undefined) ?? undefined,
+        });
+        const youtubeKey = `creator/${job.userId}/video/${project.id}/thumb_phase3/${createdBrief.id}/variant_${variant.variantType}_youtube.png`;
+        const instagramKey = `creator/${job.userId}/video/${project.id}/thumb_phase3/${createdBrief.id}/variant_${variant.variantType}_instagram.png`;
+        const linkedinKey = `creator/${job.userId}/video/${project.id}/thumb_phase3/${createdBrief.id}/variant_${variant.variantType}_linkedin.png`;
+        const instagramBuffer = await sharp(legacy.buffer)
+          .resize(1080, 1080, { fit: "contain", position: "center", background: { r: 0, g: 0, b: 0, alpha: 1 } })
+          .png()
+          .toBuffer();
+        const linkedinBuffer = await sharp(legacy.buffer)
+          .resize(1200, 628, { fit: "contain", position: "center", background: { r: 0, g: 0, b: 0, alpha: 1 } })
+          .png()
+          .toBuffer();
+
+        await uploadBuffer({ key: youtubeKey, body: legacy.buffer, contentType: "image/png" });
+        await uploadBuffer({ key: instagramKey, body: instagramBuffer, contentType: "image/png" });
+        await uploadBuffer({ key: linkedinKey, body: linkedinBuffer, contentType: "image/png" });
+
+        await prisma.thumbnailVariantRender.upsert({
+          where: { variantId_format: { variantId: variant.id, format: "youtube" } },
+          create: { variantId: variant.id, format: "youtube", width: 1280, height: 720, storageKey: youtubeKey },
+          update: { storageKey: youtubeKey, width: 1280, height: 720 },
+        });
+        await prisma.thumbnailVariantRender.upsert({
+          where: { variantId_format: { variantId: variant.id, format: "instagram" } },
+          create: { variantId: variant.id, format: "instagram", width: 1080, height: 1080, storageKey: instagramKey },
+          update: { storageKey: instagramKey, width: 1080, height: 1080 },
+        });
+        await prisma.thumbnailVariantRender.upsert({
+          where: { variantId_format: { variantId: variant.id, format: "linkedin" } },
+          create: { variantId: variant.id, format: "linkedin", width: 1200, height: 628, storageKey: linkedinKey },
+          update: { storageKey: linkedinKey, width: 1200, height: 628 },
+        });
+
+        await prisma.thumbnailVariant.update({
+          where: { id: variant.id },
+          data: {
+            imageStorageKey: youtubeKey,
+            imageContrastRatio: legacy.contrastRatioUsed,
+            renderTextColour: legacy.renderTextColour,
+            backgroundTreatment: legacy.backgroundTreatment,
+            extensionUsed: legacy.extensionUsed,
+          },
+        });
+        continue;
+      }
+
+      const composed = await composeTrackCVariant({
         variantType: variant.variantType as ThumbnailVariantType,
-        backgroundTreatmentOverride:
+        sourceImagePath: primaryFrameLocalPath,
+        headlineText: headlineForVariant,
+        subText: subTextForVariant ?? undefined,
+        archetype: brief.archetype,
+        colourTemperature: (brief.colour_temperature as "warm" | "neutral" | "cool" | undefined) ?? undefined,
+        contrastLevel: (brief.contrast_level as "low" | "medium" | "high" | undefined) ?? undefined,
+        fontFamily: brief.font_family ?? undefined,
+        fontWeight: variant.fontWeightOverride ?? brief.font_weight ?? undefined,
+        textSizeRatio: variant.textSizeRatioOverride ?? brief.text_size_ratio ?? undefined,
+        backgroundTreatment:
           variant.backgroundTreatment === "solid" || variant.backgroundTreatment === "blur"
             ? variant.backgroundTreatment
             : undefined,
-        textSizeRatioOverride: variant.textSizeRatioOverride ?? undefined,
-        fontWeightOverride: variant.fontWeightOverride ?? undefined,
-        renderTextColourOverride:
+        renderTextColour:
           variant.renderTextColour === "white" || variant.renderTextColour === "black"
             ? variant.renderTextColour
             : undefined,
+        sourceFrameId: variant.sourceFrameId,
       });
 
-      const imageKey = `creator/${job.userId}/video/${project.id}/thumb_phase0/${createdBrief.id}/variant_${variant.variantType}.png`;
-      const buf = renderResult.buffer;
+      const youtubeKey = `creator/${job.userId}/video/${project.id}/thumb_phase3/${createdBrief.id}/variant_${variant.variantType}_youtube.png`;
+      const instagramKey = `creator/${job.userId}/video/${project.id}/thumb_phase3/${createdBrief.id}/variant_${variant.variantType}_instagram.png`;
+      const linkedinKey = `creator/${job.userId}/video/${project.id}/thumb_phase3/${createdBrief.id}/variant_${variant.variantType}_linkedin.png`;
 
-      await uploadBuffer({
-        key: imageKey,
-        body: buf,
-        contentType: "image/png",
+      await uploadBuffer({ key: youtubeKey, body: composed.outputs.youtube, contentType: "image/png" });
+      await uploadBuffer({ key: instagramKey, body: composed.outputs.instagram, contentType: "image/png" });
+      await uploadBuffer({ key: linkedinKey, body: composed.outputs.linkedin, contentType: "image/png" });
+
+      await prisma.thumbnailVariantRender.upsert({
+        where: { variantId_format: { variantId: variant.id, format: "youtube" } },
+        create: { variantId: variant.id, format: "youtube", width: 1280, height: 720, storageKey: youtubeKey },
+        update: { storageKey: youtubeKey, width: 1280, height: 720 },
+      });
+      await prisma.thumbnailVariantRender.upsert({
+        where: { variantId_format: { variantId: variant.id, format: "instagram" } },
+        create: { variantId: variant.id, format: "instagram", width: 1080, height: 1080, storageKey: instagramKey },
+        update: { storageKey: instagramKey, width: 1080, height: 1080 },
+      });
+      await prisma.thumbnailVariantRender.upsert({
+        where: { variantId_format: { variantId: variant.id, format: "linkedin" } },
+        create: { variantId: variant.id, format: "linkedin", width: 1200, height: 628, storageKey: linkedinKey },
+        update: { storageKey: linkedinKey, width: 1200, height: 628 },
       });
 
       await prisma.thumbnailVariant.update({
         where: { id: variant.id },
         data: {
-          imageStorageKey: imageKey,
-          imageContrastRatio: renderResult.contrastRatioUsed,
-          renderTextColour: renderResult.renderTextColour,
-          backgroundTreatment: renderResult.backgroundTreatment,
+          imageStorageKey: youtubeKey,
+          imageContrastRatio: composed.contrastRatio,
+          renderTextColour: composed.renderTextColour,
+          backgroundTreatment: composed.backgroundTreatment,
+          templateId: composed.templateId,
+          templateVersion: composed.templateVersion,
+          lutId: composed.lutId,
+          lutIntensity: composed.lutIntensity,
+          manifestHash: composed.manifestHash,
+          renderMetadata: composed.manifest as unknown as object,
+          extensionUsed: composed.extensionUsed,
+          extensionQuality: composed.extensionQuality,
         },
       });
     }

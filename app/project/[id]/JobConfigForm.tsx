@@ -13,10 +13,21 @@ import {
   getDependencyLabels,
   getDependencies,
   OUTPUT_LABELS,
+  type OutputTypeId,
 } from "@/lib/job-output-dependencies";
+
+/** Outputs for the repurposing job after "Understand your video" — no duplicate transcript/copy/captions. */
+const OUTPUT_TYPES_AFTER_INITIAL_ANALYSIS: OutputTypeId[] = [
+  "clips",
+  "thumbnails",
+  "posters",
+  "edit_suggestions",
+];
 
 type Props = {
   projectId: string;
+  /** True when post-upload artifact pipeline status is `completed`. */
+  initialAnalysisComplete: boolean;
 };
 
 export type ThumbnailFrameRole = "foreground" | "background" | "primary";
@@ -45,7 +56,26 @@ type CandidateFramesResponse = {
 const POLL_INTERVAL_MS = 2000;
 const LOAD_MORE_TIMEOUT_MS = 90000;
 
-export function JobConfigForm({ projectId }: Props) {
+/** Expand output types with transitive dependencies (e.g. thumbnails → copy → transcript). */
+function expandOutputTypesWithDependencies(types: string[]): string[] {
+  const set = new Set(types);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const snapshot = Array.from(set);
+    for (const t of snapshot) {
+      for (const d of getDependencies(t)) {
+        if (!set.has(d)) {
+          set.add(d);
+          changed = true;
+        }
+      }
+    }
+  }
+  return Array.from(set);
+}
+
+export function JobConfigForm({ projectId, initialAnalysisComplete }: Props) {
   const router = useRouter();
 
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([]);
@@ -70,6 +100,12 @@ export function JobConfigForm({ projectId }: Props) {
     selectedOutputTypes.includes("thumbnails") ||
     selectedOutputTypes.includes("posters");
 
+  const outputTypeChoices = initialAnalysisComplete
+    ? OUTPUT_TYPES_AFTER_INITIAL_ANALYSIS
+    : [...OUTPUT_TYPE_IDS];
+
+  const formLocked = !initialAnalysisComplete;
+
   const fetchCandidateFrames = useCallback(async () => {
     if (!projectId) return null;
     const res = await fetch(`/api/projects/${projectId}/candidate-frames`);
@@ -83,18 +119,18 @@ export function JobConfigForm({ projectId }: Props) {
   }, [projectId]);
 
   useEffect(() => {
-    if (!wantsThumbnailsOrPosters || !projectId) return;
+    if (!wantsThumbnailsOrPosters || !projectId || formLocked) return;
     setLoadingFrames(true);
     fetchCandidateFrames().finally(() => setLoadingFrames(false));
-  }, [wantsThumbnailsOrPosters, projectId, fetchCandidateFrames]);
+  }, [wantsThumbnailsOrPosters, projectId, fetchCandidateFrames, formLocked]);
 
   useEffect(() => {
-    if (!wantsThumbnailsOrPosters || framesStatus !== "pending") return;
+    if (!wantsThumbnailsOrPosters || framesStatus !== "pending" || formLocked) return;
     const interval = setInterval(() => {
       fetchCandidateFrames();
     }, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [wantsThumbnailsOrPosters, framesStatus, fetchCandidateFrames]);
+  }, [wantsThumbnailsOrPosters, framesStatus, fetchCandidateFrames, formLocked]);
 
   function toggleInArray(value: string, current: string[]): string[] {
     return current.includes(value)
@@ -167,6 +203,8 @@ export function JobConfigForm({ projectId }: Props) {
 
     try {
       setIsSubmitting(true);
+      const resolvedOutputTypes = expandOutputTypesWithDependencies(selectedOutputTypes);
+
       const body: {
         platforms: string[];
         outputTypes: string[];
@@ -174,7 +212,7 @@ export function JobConfigForm({ projectId }: Props) {
         thumbnailFrames?: { timeSeconds: number; role: string }[];
       } = {
         platforms: selectedPlatforms,
-        outputTypes: selectedOutputTypes,
+        outputTypes: resolvedOutputTypes,
       };
       if (wantsThumbnailsOrPosters) {
         body.thumbnailStyle = thumbnailStyle;
@@ -210,14 +248,28 @@ export function JobConfigForm({ projectId }: Props) {
   }
 
   return (
-    <section className="mt-8 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+    <section
+      className={`mt-8 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 ${
+        formLocked ? "opacity-60" : ""
+      }`}
+    >
       <h2 className="text-lg font-semibold text-zinc-100">
         Configure repurposing job
       </h2>
       <p className="mt-2 text-sm text-zinc-400">
         Choose where you plan to publish and what kinds of outputs you want.
-        You can refine defaults later as the pipeline grows.
+        {initialAnalysisComplete
+          ? " Transcript, titles, and captions from the first pass are reused automatically when needed."
+          : " You can refine defaults later as the pipeline grows."}
       </p>
+      {formLocked && (
+        <div className="mt-4 rounded-lg border border-amber-900/50 bg-amber-950/25 px-3 py-2 text-sm text-amber-200/90">
+          <strong className="font-medium">Waiting for video intelligence.</strong> Unlock this
+          section after <span className="text-amber-100">Understand your video</span> finishes
+          (transcript, chapters, captions, copy). If analysis failed, retry from that section
+          first.
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="mt-4 space-y-6">
         <div>
@@ -235,10 +287,14 @@ export function JobConfigForm({ projectId }: Props) {
               return (
                 <label
                   key={platform}
-                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs ${
-                    checked
-                      ? "border-emerald-400 bg-emerald-500/10 text-emerald-300"
-                      : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"
+                  className={`rounded-full border px-3 py-1 text-xs ${
+                    formLocked
+                      ? "cursor-not-allowed border-zinc-800 bg-zinc-900/50 text-zinc-500"
+                      : `cursor-pointer ${
+                          checked
+                            ? "border-emerald-400 bg-emerald-500/10 text-emerald-300"
+                            : "border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500"
+                        }`
                   }`}
                 >
                   <input
@@ -250,7 +306,7 @@ export function JobConfigForm({ projectId }: Props) {
                         toggleInArray(platform, current)
                       )
                     }
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || formLocked}
                   />
                   {label}
                 </label>
@@ -262,24 +318,32 @@ export function JobConfigForm({ projectId }: Props) {
         <div>
           <h3 className="text-sm font-medium text-zinc-200">Outputs</h3>
           <p className="mt-1 text-xs text-zinc-500">
-            Pick the types of assets to generate. Dependencies are auto-selected.
+            {initialAnalysisComplete
+              ? "Pick clips, thumbnails, posters, or edit suggestions. Required transcript/copy/captions are pulled from your completed analysis automatically."
+              : "Pick the types of assets to generate. Dependencies are auto-selected."}
           </p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
-            {OUTPUT_TYPE_IDS.map((type) => {
+            {outputTypeChoices.map((type) => {
               const checked = selectedOutputTypes.includes(type);
               const label = OUTPUT_LABELS[type] ?? type;
               const depLabels = getDependencyLabels(type);
               const requiresText =
                 depLabels.length > 0
-                  ? `Requires: ${depLabels.join(", ")}`
+                  ? initialAnalysisComplete
+                    ? `Uses: ${depLabels.join(", ")} from analysis`
+                    : `Requires: ${depLabels.join(", ")}`
                   : null;
               return (
                 <label
                   key={type}
-                  className={`flex cursor-pointer flex-col gap-0.5 rounded-lg border px-3 py-2 text-xs ${
-                    checked
-                      ? "border-emerald-400 bg-emerald-500/10 text-emerald-200"
-                      : "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500"
+                  className={`flex flex-col gap-0.5 rounded-lg border px-3 py-2 text-xs ${
+                    formLocked
+                      ? "cursor-not-allowed border-zinc-800 bg-zinc-900/40 text-zinc-500"
+                      : `cursor-pointer ${
+                          checked
+                            ? "border-emerald-400 bg-emerald-500/10 text-emerald-200"
+                            : "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-zinc-500"
+                        }`
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -289,7 +353,7 @@ export function JobConfigForm({ projectId }: Props) {
                       className="h-3 w-3 accent-emerald-500"
                       checked={checked}
                       onChange={() => handleOutputTypeChange(type)}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || formLocked}
                     />
                   </div>
                   {requiresText && (
@@ -401,7 +465,11 @@ export function JobConfigForm({ projectId }: Props) {
                                   ]);
                                 }
                               }}
-                              disabled={isSubmitting || (!selected && thumbnailFrames.length >= 8)}
+                              disabled={
+                                formLocked ||
+                                isSubmitting ||
+                                (!selected && thumbnailFrames.length >= 8)
+                              }
                               className="rounded accent-emerald-500"
                             />
                             <span className="text-xs text-zinc-300">Use this frame</span>
@@ -419,7 +487,7 @@ export function JobConfigForm({ projectId }: Props) {
                                   )
                                 );
                               }}
-                              disabled={isSubmitting}
+                              disabled={formLocked || isSubmitting}
                               className="w-full rounded border border-zinc-600 bg-zinc-800 text-zinc-200 text-xs px-2 py-1"
                             >
                               <option value="primary">Primary (use alone)</option>
@@ -442,7 +510,7 @@ export function JobConfigForm({ projectId }: Props) {
                       setLoadingFrames(true);
                       fetchCandidateFrames().finally(() => setLoadingFrames(false));
                     }}
-                    disabled={loadingFrames || isSubmitting}
+                    disabled={loadingFrames || isSubmitting || formLocked}
                     className="text-xs text-zinc-400 hover:text-zinc-200 underline disabled:opacity-50"
                   >
                     Refresh
@@ -451,6 +519,7 @@ export function JobConfigForm({ projectId }: Props) {
                     type="button"
                     onClick={handleLoadMoreFrames}
                     disabled={
+                      formLocked ||
                       loadingMoreFrames ||
                       loadingFrames ||
                       isSubmitting ||
@@ -492,7 +561,7 @@ export function JobConfigForm({ projectId }: Props) {
                         value={styleId}
                         checked={isSelected}
                         onChange={() => setThumbnailStyle(styleId)}
-                        disabled={isSubmitting}
+                        disabled={formLocked || isSubmitting}
                       />
                       {THUMBNAIL_STYLE_LABELS[styleId]}
                     </label>
@@ -509,10 +578,14 @@ export function JobConfigForm({ projectId }: Props) {
 
         <button
           type="submit"
-          disabled={isSubmitting}
+          disabled={formLocked || isSubmitting}
           className="inline-flex items-center rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {isSubmitting ? "Starting job…" : "Start repurposing job"}
+          {formLocked
+            ? "Waiting for analysis…"
+            : isSubmitting
+              ? "Starting job…"
+              : "Start repurposing job"}
         </button>
       </form>
     </section>

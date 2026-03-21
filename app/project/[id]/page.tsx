@@ -5,6 +5,7 @@ import { ProjectTitleField } from "./ProjectTitleField";
 import { UploadSection } from "./UploadSection";
 import { JobConfigForm } from "./JobConfigForm";
 import { ThumbnailV1Panel } from "./ThumbnailV1Panel";
+import { ArtifactPipelineStatus } from "./ArtifactPipelineStatus";
 
 export default async function ProjectPage({
   params,
@@ -27,6 +28,13 @@ export default async function ProjectPage({
   if (!project) {
     notFound();
   }
+
+  const latestArtifactRun = await prisma.artifactPipelineRun.findFirst({
+    where: { projectId: project.id },
+    orderBy: { createdAt: "desc" },
+    select: { status: true },
+  });
+  const initialAnalysisComplete = latestArtifactRun?.status === "completed";
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-12">
@@ -54,8 +62,12 @@ export default async function ProjectPage({
 
       {project.sourceStorageKey && (
         <>
+          <ArtifactPipelineStatus projectId={project.id} />
           <ThumbnailV1Panel projectId={project.id} />
-          <JobConfigForm projectId={project.id} />
+          <JobConfigForm
+            projectId={project.id}
+            initialAnalysisComplete={initialAnalysisComplete}
+          />
         </>
       )}
 

@@ -11,16 +11,18 @@ import {
   PLATFORM_JOB_LEVEL,
   type TranscriptPayload,
 } from "../../lib/job-output-types";
+import { getArtifactOutputJobId } from "../../lib/artifact-pipeline/resolve";
 
 /**
  * Run the analysis stage: read transcript JobOutput, call Claude for chapters and moments, upsert JobOutputs.
  * Requires transcript to exist for the job (run runTranscriptionStage first).
  */
 export async function runAnalysisStage(jobId: string): Promise<void> {
+  const outputJobId = await getArtifactOutputJobId(jobId);
   const transcriptOutput = await prisma.jobOutput.findUnique({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_TRANSCRIPT,
         platform: PLATFORM_JOB_LEVEL,
       },
@@ -44,13 +46,13 @@ export async function runAnalysisStage(jobId: string): Promise<void> {
   await prisma.jobOutput.upsert({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_ANALYSIS_CHAPTERS,
         platform: PLATFORM_JOB_LEVEL,
       },
     },
     create: {
-      jobId,
+      jobId: outputJobId,
       outputType: OUTPUT_TYPE_ANALYSIS_CHAPTERS,
       platform: PLATFORM_JOB_LEVEL,
       payload: { chapters },
@@ -64,13 +66,13 @@ export async function runAnalysisStage(jobId: string): Promise<void> {
   await prisma.jobOutput.upsert({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_ANALYSIS_MOMENTS,
         platform: PLATFORM_JOB_LEVEL,
       },
     },
     create: {
-      jobId,
+      jobId: outputJobId,
       outputType: OUTPUT_TYPE_ANALYSIS_MOMENTS,
       platform: PLATFORM_JOB_LEVEL,
       payload: { moments },

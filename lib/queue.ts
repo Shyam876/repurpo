@@ -1,10 +1,15 @@
+/**
+ * Shared by Next.js API routes and the Node worker (`npm run worker`).
+ * Do not add `server-only` here — it throws when loaded via ts-node in the worker.
+ */
 import { Queue } from "bullmq";
 
 type JobPayload =
   | { jobId: string }
   | { projectId: string; append?: boolean }
   | { thumbnailJobId: string }
-  | { channelScrapeJobId: string };
+  | { channelScrapeJobId: string }
+  | { stepJobId: string };
 
 const redisUrl = process.env.REDIS_URL;
 
@@ -53,5 +58,7 @@ export const JOB_NAME_PROCESS = "processJob";
 export const JOB_NAME_PREPARE_FRAMES = "prepareFrames";
 export const JOB_NAME_THUMBNAIL_GENERATE = "generateThumbnailJob";
 export const JOB_NAME_CHANNEL_SCRAPE = "channelScrape";
+/** One step in the post-upload artifact pipeline (ingest → transcript → …). */
+export const JOB_NAME_ARTIFACT_STEP = "artifactPipelineStep";
 export { redisHostForLog };
 

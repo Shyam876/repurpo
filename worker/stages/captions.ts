@@ -11,6 +11,7 @@ import {
   PLATFORM_JOB_LEVEL,
   type TranscriptPayload,
 } from "../../lib/job-output-types";
+import { getArtifactOutputJobId, getArtifactRootJobIdForConfig } from "../../lib/artifact-pipeline/resolve";
 
 type JobConfig = { outputTypes?: string[] };
 
@@ -22,8 +23,10 @@ const CAPTIONS_KEY_SUFFIX = "outputs/captions/main.srt";
  * Skips if job config does not request "captions".
  */
 export async function runCaptionsStage(jobId: string): Promise<void> {
+  const outputJobId = await getArtifactOutputJobId(jobId);
+  const configJobId = await getArtifactRootJobIdForConfig(jobId);
   const job = await prisma.job.findUnique({
-    where: { id: jobId },
+    where: { id: configJobId },
     select: { config: true },
   });
 
@@ -42,7 +45,7 @@ export async function runCaptionsStage(jobId: string): Promise<void> {
   const transcriptOutput = await prisma.jobOutput.findUnique({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_TRANSCRIPT,
         platform: PLATFORM_JOB_LEVEL,
       },
@@ -62,7 +65,7 @@ export async function runCaptionsStage(jobId: string): Promise<void> {
 
   const transcript = payload as TranscriptPayload;
   const srtContent = transcriptToSrt(transcript.segments);
-  const key = `${CAPTIONS_KEY_PREFIX}/${jobId}/${CAPTIONS_KEY_SUFFIX}`;
+  const key = `${CAPTIONS_KEY_PREFIX}/${outputJobId}/${CAPTIONS_KEY_SUFFIX}`;
 
   await uploadBuffer({
     key,
@@ -75,13 +78,13 @@ export async function runCaptionsStage(jobId: string): Promise<void> {
   await prisma.jobOutput.upsert({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_CAPTIONS,
         platform: PLATFORM_JOB_LEVEL,
       },
     },
     create: {
-      jobId,
+      jobId: outputJobId,
       outputType: OUTPUT_TYPE_CAPTIONS,
       platform: PLATFORM_JOB_LEVEL,
       payload: captionsPayload as object,

@@ -1,4 +1,5 @@
 import { auth, signIn } from "@/auth";
+import { getAuthErrorMessage } from "@/lib/auth-error-messages";
 import { redirect } from "next/navigation";
 
 export default async function LoginPage({
@@ -18,9 +19,7 @@ export default async function LoginPage({
 
       {error && (
         <p className="mt-2 rounded bg-red-500/10 px-3 py-2 text-sm text-red-600 dark:text-red-400">
-          {error === "CredentialsSignin"
-            ? "Invalid email or password."
-            : "Something went wrong. Please try again."}
+          {getAuthErrorMessage(error)}
         </p>
       )}
 

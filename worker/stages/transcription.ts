@@ -14,12 +14,14 @@ import {
   PLATFORM_JOB_LEVEL,
   type TranscriptPayload,
 } from "../../lib/job-output-types";
+import { getArtifactOutputJobId } from "../../lib/artifact-pipeline/resolve";
 
 /**
  * Run the transcription stage: download video, extract audio, transcribe, upsert JobOutput.
  * Uses TRANSCRIPTION_PROVIDER (whisper | assemblyai) to choose the implementation.
  */
 export async function runTranscriptionStage(jobId: string): Promise<void> {
+  const outputJobId = await getArtifactOutputJobId(jobId);
   const job = await prisma.job.findUnique({
     where: { id: jobId },
     include: { project: true },
@@ -54,13 +56,13 @@ export async function runTranscriptionStage(jobId: string): Promise<void> {
       await prisma.jobOutput.upsert({
         where: {
           jobId_outputType_platform: {
-            jobId,
+            jobId: outputJobId,
             outputType: OUTPUT_TYPE_TRANSCRIPT,
             platform: PLATFORM_JOB_LEVEL,
           },
         },
         create: {
-          jobId,
+          jobId: outputJobId,
           outputType: OUTPUT_TYPE_TRANSCRIPT,
           platform: PLATFORM_JOB_LEVEL,
           payload: transcript as object,

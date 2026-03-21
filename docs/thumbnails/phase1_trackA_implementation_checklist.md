@@ -39,6 +39,12 @@ This document is a reference checklist for implementing `Phase 1 — Track A: Ch
 
 ## Implementation scope by subtask
 
+### Operational wiring (implemented)
+
+- **Google sign-in** (`auth.ts`): upserts `CreatorYoutubeConnection`, then **`enqueueChannelScrapeAfterGoogleSignIn`** — creates a `ChannelScrapeJob` and **enqueues BullMQ** `channelScrape` when tokens are `valid`, there is **no active** queued/scraping job, and **`lastScrapedAt` is older than 7 days** (same window as the worker skip).
+- **Explicit connect** (`POST /api/v1/creator/channel/connect` → Google → `GET .../connect/callback`): uses **`enqueueChannelScrapeAfterExplicitConnect`** — creates jobs with **`forceRefresh: true`** so the worker **bypasses the weekly quota** (user-initiated reconnect). Still dedupes an active queued/scraping job for the same user.
+- **Dashboard**: `YoutubeConnectSection` calls `POST /api/v1/creator/channel/connect` for re-consent / incremental scope.
+
 ### 1.1 OAuth scope extension + connect endpoint (`POST /api/v1/creator/channel/connect`)
 
 Goal: enable Track A scraping by granting YouTube scope and storing connection metadata.

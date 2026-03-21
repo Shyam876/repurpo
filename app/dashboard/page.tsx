@@ -1,6 +1,8 @@
+import { Suspense } from "react";
 import { auth, signOut } from "@/auth";
 import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
+import { YoutubeConnectSection } from "./YoutubeConnectSection";
 
 export default async function DashboardPage() {
   const session = await auth();
@@ -118,6 +120,10 @@ export default async function DashboardPage() {
           </div>
         )}
       </div>
+      <Suspense fallback={null}>
+        <YoutubeConnectSection />
+      </Suspense>
+
       <p className="mt-4 text-sm text-zinc-500">
         <a href="/" className="underline hover:text-zinc-400">
           Back to home

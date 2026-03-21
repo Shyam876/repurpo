@@ -1,9 +1,26 @@
-import { auth } from "@/auth";
+import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import { getToken } from "next-auth/jwt";
 
-export default auth((req) => {
-  // authorized callback in auth config handles redirect for protected routes
-  return;
-});
+/**
+ * Edge-safe: do not import `@/auth` here — that pulls Prisma/BullMQ into the middleware bundle.
+ * Session uses JWT strategy; `getToken` is sufficient for route protection.
+ */
+export async function middleware(request: NextRequest) {
+  const token = await getToken({
+    req: request,
+    secret: process.env.NEXTAUTH_SECRET,
+  });
+  const pathname = request.nextUrl.pathname;
+  const isProtected =
+    pathname.startsWith("/dashboard") || pathname.startsWith("/project/");
+  if (isProtected && !token) {
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.searchParams.set("callbackUrl", pathname);
+    return NextResponse.redirect(loginUrl);
+  }
+  return NextResponse.next();
+}
 
 export const config = {
   matcher: [

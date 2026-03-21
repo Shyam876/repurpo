@@ -28,10 +28,18 @@ import { runThumbnailsStage } from "./stages/thumbnails";
 import { runPostersStage } from "./stages/posters";
 import { runPrepareFramesStage } from "./stages/prepare-frames";
 import { OUTPUT_TYPE_TRANSCRIPT, PLATFORM_JOB_LEVEL } from "../lib/job-output-types";
-import { JOB_NAME_CHANNEL_SCRAPE, JOB_NAME_PREPARE_FRAMES, JOB_NAME_THUMBNAIL_GENERATE, jobsQueue } from "../lib/queue";
+import {
+  JOB_NAME_ARTIFACT_STEP,
+  JOB_NAME_CHANNEL_SCRAPE,
+  JOB_NAME_PREPARE_FRAMES,
+  JOB_NAME_THUMBNAIL_GENERATE,
+  jobsQueue,
+} from "../lib/queue";
 import { userFacingStorageErrorMessage } from "../lib/storage";
 import { runThumbnailGenerationJobStage } from "./stages/thumbnail-generation-job";
 import { runChannelScrapeJobStage } from "./stages/channel-scrape";
+import { runArtifactPipelineStep } from "./stages/artifact-pipeline-step";
+import { cloneArtifactTierABToProcessJob } from "../lib/artifact-pipeline/clone-tier-ab";
 
 const redisUrl = process.env.REDIS_URL;
 if (!redisUrl) {
@@ -95,6 +103,7 @@ const worker = new Worker<{
   append?: boolean;
   thumbnailJobId?: string;
   channelScrapeJobId?: string;
+  stepJobId?: string;
 }>( 
   QUEUE_NAME,
   async (job) => {
@@ -148,6 +157,14 @@ const worker = new Worker<{
       return;
     }
 
+    if (job.name === JOB_NAME_ARTIFACT_STEP) {
+      const stepJobId = job.data.stepJobId;
+      if (!stepJobId) throw new Error("Artifact pipeline step missing stepJobId");
+      console.log(`[artifact] Step job ${stepJobId} received`);
+      await runArtifactPipelineStep(stepJobId);
+      return;
+    }
+
     const jobId = job.data.jobId;
     console.log(`[${jobId}] Job received, starting pipeline...`);
     if (!jobId) {
@@ -167,11 +184,23 @@ const worker = new Worker<{
       await runIngestStage(jobId);
       console.log(`[${jobId}] Ingest done`);
 
-      await runTranscriptionStage(jobId);
-      console.log(`[${jobId}] Transcript saved to JobOutput`);
+      const jobRow = await prisma.job.findUnique({
+        where: { id: jobId },
+        select: { projectId: true },
+      });
+      const clonedTierAB =
+        jobRow != null ? await cloneArtifactTierABToProcessJob(jobRow.projectId, jobId) : false;
+      if (clonedTierAB) {
+        console.log(`[${jobId}] Tier A+B cloned from completed artifact pipeline (skipping ASR/analysis/copy/captions)`);
+      }
 
-      await runAnalysisStage(jobId);
-      console.log(`[${jobId}] Chapters & moments saved to JobOutput`);
+      if (!clonedTierAB) {
+        await runTranscriptionStage(jobId);
+        console.log(`[${jobId}] Transcript saved to JobOutput`);
+
+        await runAnalysisStage(jobId);
+        console.log(`[${jobId}] Chapters & moments saved to JobOutput`);
+      }
       await maybeAutoEnqueueTrackBThumbnailJob(jobId);
       console.log(`[${jobId}] Track B trigger check complete`);
 
@@ -180,11 +209,13 @@ const worker = new Worker<{
         data: { status: "generating" },
       });
 
-      await runCopyStage(jobId);
-      console.log(`[${jobId}] Copy saved to JobOutput (if requested)`);
+      if (!clonedTierAB) {
+        await runCopyStage(jobId);
+        console.log(`[${jobId}] Copy saved to JobOutput (if requested)`);
 
-      await runCaptionsStage(jobId);
-      console.log(`[${jobId}] Captions saved to JobOutput (if requested)`);
+        await runCaptionsStage(jobId);
+        console.log(`[${jobId}] Captions saved to JobOutput (if requested)`);
+      }
 
       await runClipsStage(jobId);
       console.log(`[${jobId}] Clips saved to JobOutput (if requested)`);
@@ -231,7 +262,7 @@ const worker = new Worker<{
       });
       await prisma.project.update({
         where: { id: jobRecord.projectId },
-        data: { status: "ready" },
+        data: { status: "failed" },
       });
       throw err;
     }
@@ -241,7 +272,7 @@ const worker = new Worker<{
       url: redisUrl,
       maxRetriesPerRequest: null,
     },
-    concurrency: 1,
+    concurrency: 2,
   }
 );
 
@@ -254,12 +285,21 @@ worker.on("error", (err) => {
 });
 
 worker.on("completed", (job) => {
-  console.log(`Job ${job.id} (jobId: ${job.data.jobId}) completed`);
+  const ref =
+    "jobId" in job.data && job.data.jobId
+      ? `jobId: ${job.data.jobId}`
+      : "stepJobId" in job.data && job.data.stepJobId
+        ? `stepJobId: ${job.data.stepJobId}`
+        : "projectId" in job.data && job.data.projectId
+          ? `projectId: ${job.data.projectId}`
+          : "";
+  console.log(`Job ${job.id} (${ref}) completed`);
 });
 
 worker.on("failed", (job, err) => {
   console.error(`Job ${job?.id} failed:`, err?.message);
   if (job?.name === JOB_NAME_PREPARE_FRAMES) return;
+  if (job?.name === JOB_NAME_ARTIFACT_STEP) return;
   if (job?.data?.jobId) {
     const message = err != null ? userFacingStorageErrorMessage(err) : "Worker error";
     prisma.job

@@ -12,6 +12,7 @@ import {
   type TranscriptPayload,
   type AnalysisChaptersPayload,
 } from "../../lib/job-output-types";
+import { getArtifactOutputJobId, getArtifactRootJobIdForConfig } from "../../lib/artifact-pipeline/resolve";
 
 type JobConfig = { platforms?: string[]; outputTypes?: string[] };
 
@@ -20,8 +21,10 @@ type JobConfig = { platforms?: string[]; outputTypes?: string[] };
  * Skips if job config does not request "copy".
  */
 export async function runCopyStage(jobId: string): Promise<void> {
+  const outputJobId = await getArtifactOutputJobId(jobId);
+  const configJobId = await getArtifactRootJobIdForConfig(jobId);
   const job = await prisma.job.findUnique({
-    where: { id: jobId },
+    where: { id: configJobId },
     select: { config: true },
   });
 
@@ -47,7 +50,7 @@ export async function runCopyStage(jobId: string): Promise<void> {
   const transcriptOutput = await prisma.jobOutput.findUnique({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_TRANSCRIPT,
         platform: PLATFORM_JOB_LEVEL,
       },
@@ -63,7 +66,7 @@ export async function runCopyStage(jobId: string): Promise<void> {
   const chaptersOutput = await prisma.jobOutput.findUnique({
     where: {
       jobId_outputType_platform: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_ANALYSIS_CHAPTERS,
         platform: PLATFORM_JOB_LEVEL,
       },
@@ -92,13 +95,13 @@ export async function runCopyStage(jobId: string): Promise<void> {
     await prisma.jobOutput.upsert({
       where: {
         jobId_outputType_platform: {
-          jobId,
+          jobId: outputJobId,
           outputType: OUTPUT_TYPE_COPY,
           platform,
         },
       },
       create: {
-        jobId,
+        jobId: outputJobId,
         outputType: OUTPUT_TYPE_COPY,
         platform,
         payload: copyPayload as object,

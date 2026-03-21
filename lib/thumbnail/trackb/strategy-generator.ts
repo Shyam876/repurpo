@@ -4,6 +4,9 @@ import {
   ThumbnailBriefSchema,
   THUMBNAIL_BRIEF_SCHEMA_VERSION,
   THUMBNAIL_VARIANT_TYPES,
+  THUMBNAIL_COLOUR_TEMPERATURES,
+  THUMBNAIL_CONTRAST_LEVELS,
+  THUMBNAIL_FONT_WEIGHTS,
   type ThumbnailArchetype,
   type ThumbnailEmotionTarget,
 } from "../contracts/ThumbnailBrief";
@@ -48,6 +51,26 @@ function normalizeVariantType(raw: unknown): string | undefined {
   return undefined;
 }
 
+function normalizeColourTemperature(raw: unknown): (typeof THUMBNAIL_COLOUR_TEMPERATURES)[number] | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  return THUMBNAIL_COLOUR_TEMPERATURES.find((x) => x === v);
+}
+
+function normalizeContrastLevel(raw: unknown): (typeof THUMBNAIL_CONTRAST_LEVELS)[number] | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "auto") return "medium";
+  return THUMBNAIL_CONTRAST_LEVELS.find((x) => x === v);
+}
+
+function normalizeFontWeight(raw: unknown): (typeof THUMBNAIL_FONT_WEIGHTS)[number] | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "semibold") return "bold";
+  return THUMBNAIL_FONT_WEIGHTS.find((x) => x === v);
+}
+
 function normalizeModelOutput(parsed: unknown, input: StrategyInput): unknown {
   const obj = asRecord(parsed);
   const schemaVersion =
@@ -87,11 +110,26 @@ function normalizeModelOutput(parsed: unknown, input: StrategyInput): unknown {
     archetype,
     face_prominence:
       typeof obj.face_prominence === "number" ? obj.face_prominence : input.tasteModel?.face_prominence,
-    text_size_ratio:
-      typeof obj.text_size_ratio === "number" ? obj.text_size_ratio : input.tasteModel?.text_size_ratio,
-    colour_temperature: pickFirstString(obj, ["colour_temperature"]) ?? input.tasteModel?.colour_temperature,
-    contrast_level: pickFirstString(obj, ["contrast_level"]) ?? input.tasteModel?.contrast_level,
-    font_weight: pickFirstString(obj, ["font_weight"]) ?? input.tasteModel?.font_weight,
+    text_size_ratio: Math.max(
+      0,
+      Math.min(
+        1,
+        typeof obj.text_size_ratio === "number" ? obj.text_size_ratio : (input.tasteModel?.text_size_ratio ?? 0.6)
+      )
+    ),
+    colour_temperature:
+      normalizeColourTemperature(pickFirstString(obj, ["colour_temperature"])) ??
+      normalizeColourTemperature(input.tasteModel?.colour_temperature) ??
+      "neutral",
+    contrast_level:
+      normalizeContrastLevel(pickFirstString(obj, ["contrast_level"])) ??
+      normalizeContrastLevel(input.tasteModel?.contrast_level) ??
+      "medium",
+    font_family: pickFirstString(obj, ["font_family"]) ?? "Inter",
+    font_weight:
+      normalizeFontWeight(pickFirstString(obj, ["font_weight"])) ??
+      normalizeFontWeight(input.tasteModel?.font_weight) ??
+      "bold",
     primary_frame_id:
       pickFirstString(obj, ["primary_frame_id", "primaryFrameId"]) ?? input.topFrameIds[0],
     secondary_frame_id:
@@ -137,10 +175,11 @@ function deterministicFallback(input: StrategyInput) {
     emotion_target: inferEmotionFromTitle(input.title),
     archetype: fallbackArchetype,
     face_prominence: input.tasteModel?.face_prominence ?? 0.5,
-    text_size_ratio: input.tasteModel?.text_size_ratio ?? 1.0,
-    colour_temperature: input.tasteModel?.colour_temperature ?? "neutral",
-    contrast_level: input.tasteModel?.contrast_level ?? "auto",
-    font_weight: input.tasteModel?.font_weight ?? "bold",
+    text_size_ratio: Math.max(0, Math.min(1, input.tasteModel?.text_size_ratio ?? 0.6)),
+    colour_temperature: normalizeColourTemperature(input.tasteModel?.colour_temperature) ?? "neutral",
+    contrast_level: normalizeContrastLevel(input.tasteModel?.contrast_level) ?? "medium",
+    font_family: "Inter",
+    font_weight: normalizeFontWeight(input.tasteModel?.font_weight) ?? "bold",
     primary_frame_id: input.topFrameIds[0],
     secondary_frame_id: input.topFrameIds[1] ?? input.topFrameIds[0],
     variants: THUMBNAIL_VARIANT_TYPES.map((v) => ({ variant_type: v })),

@@ -77,6 +77,8 @@ export async function GET(
       variantType: true,
       imageStorageKey: true,
       imageContrastRatio: true,
+      headlineTextOverride: true,
+      subTextOverride: true,
     },
   });
 
@@ -107,8 +109,8 @@ export async function GET(
         variantType: v.variantType,
         imageUrl,
         imageContrastRatio: v.imageContrastRatio ?? null,
-        headlineText: brief.headlineText,
-        subText: brief.subText,
+        headlineText: v.headlineTextOverride ?? brief.headlineText,
+        subText: v.subTextOverride ?? brief.subText,
       };
     })
   );

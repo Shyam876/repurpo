@@ -38,6 +38,13 @@ Do not start 2.5 strategy generation before 2.2/2.3 data is queryable.
 
 ## 1) Stage Triggering (2.1)
 
+### Wiring note (repo)
+
+- Track B reads transcript/analysis from **`JobOutput` on the main process job first** (`pipelineRootFor` null), then falls back to the artifact root job — see `worker/stages/thumbnail-generation-job.ts`.
+- **`prepareFrames`** still fills `project.candidateFrames` for the legacy listing/resolve path; Track B does its own scene+audio extraction in `thumbnail-generation-job` (two pipelines by design).
+- To avoid **duplicate thumbnail systems** in `processJob`, set `THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE=true` and rely on `ThumbnailGenerationJob` (Track B/C).
+- **`THUMBNAIL_REQUIRE_TRANSCRIPT=true`**: fail thumbnail generation when no transcript exists (no empty fallback). Default is permissive for dev.
+
 ### Objective
 Trigger Track B once transcript is ready, asynchronously and retryably.
 

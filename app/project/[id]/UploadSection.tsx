@@ -1,7 +1,32 @@
-'use client';
+"use client";
 
 import { useState, FormEvent } from "react";
 import { useRouter } from "next/navigation";
+
+function uploadFileWithProgress(options: {
+  url: string;
+  file: File;
+  contentType: string;
+  onProgress: (percent: number) => void;
+}): Promise<void> {
+  const { url, file, contentType, onProgress } = options;
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) {
+        onProgress(Math.round((100 * e.loaded) / e.total));
+      }
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`Upload failed (${xhr.status})`));
+    });
+    xhr.addEventListener("error", () => reject(new Error("Network error during upload")));
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("Content-Type", contentType);
+    xhr.send(file);
+  });
+}
 
 type Props = {
   projectId: string;
@@ -14,6 +39,7 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
   const [file, setFile] = useState<File | null>(null);
   const [isRequestingUrl, setIsRequestingUrl] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
@@ -64,18 +90,15 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
 
       setIsRequestingUrl(false);
       setIsUploading(true);
+      setUploadPercent(0);
 
-      const uploadRes = await fetch(uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Type": file.type || "video/mp4",
-        },
-        body: file,
+      await uploadFileWithProgress({
+        url: uploadUrl,
+        file,
+        contentType: file.type || "video/mp4",
+        onProgress: setUploadPercent,
       });
-
-      if (!uploadRes.ok) {
-        throw new Error("Upload to storage failed");
-      }
+      setUploadPercent(100);
 
       // Only after the PUT succeeds, tell the server to mark the project as having a source.
       // This ensures the worker never tries to download before the file is in S3.
@@ -90,8 +113,22 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
         throw new Error((data.error as string) || "Failed to confirm upload");
       }
 
+      const completeJson = (await completeRes.json().catch(() => ({}))) as {
+        warnings?: string[];
+        artifactPipeline?: { warnings?: string[] };
+      };
+      const uploadWarnings = [
+        ...(completeJson.warnings ?? []),
+        ...(completeJson.artifactPipeline?.warnings ?? []),
+      ].filter(Boolean);
+
       setIsUploading(false);
-      setSuccessMessage("Upload complete. Refreshing project...");
+      setUploadPercent(null);
+      setSuccessMessage(
+        uploadWarnings.length
+          ? `Upload complete. Note: ${uploadWarnings.join(" ")}`
+          : "Upload complete. Refreshing project…"
+      );
       setFile(null);
 
       router.refresh();
@@ -99,6 +136,7 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
       console.error(err);
       setIsRequestingUrl(false);
       setIsUploading(false);
+      setUploadPercent(null);
       setError(
         err instanceof Error
           ? err.message
@@ -157,6 +195,20 @@ export function UploadSection({ projectId, hasSource, sourceStorageKey }: Props)
             <p className="text-sm text-emerald-500 dark:text-emerald-400">
               {successMessage}
             </p>
+          )}
+          {isUploading && uploadPercent !== null && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-xs text-zinc-500">
+                <span>Uploading to storage</span>
+                <span>{uploadPercent}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-500 to-emerald-500 transition-[width] duration-150 ease-out"
+                  style={{ width: `${uploadPercent}%` }}
+                />
+              </div>
+            </div>
           )}
           <button
             type="submit"

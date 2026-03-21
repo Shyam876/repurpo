@@ -5,6 +5,12 @@ export type ThumbnailVariantType = (typeof THUMBNAIL_VARIANT_TYPES)[number];
 
 export const THUMBNAIL_EMOTION_TARGETS = ["curiosity", "shock", "warmth", "hype", "authority"] as const;
 export type ThumbnailEmotionTarget = (typeof THUMBNAIL_EMOTION_TARGETS)[number];
+export const THUMBNAIL_COLOUR_TEMPERATURES = ["warm", "neutral", "cool"] as const;
+export type ThumbnailColourTemperature = (typeof THUMBNAIL_COLOUR_TEMPERATURES)[number];
+export const THUMBNAIL_CONTRAST_LEVELS = ["low", "medium", "high"] as const;
+export type ThumbnailContrastLevel = (typeof THUMBNAIL_CONTRAST_LEVELS)[number];
+export const THUMBNAIL_FONT_WEIGHTS = ["regular", "bold", "black"] as const;
+export type ThumbnailFontWeight = (typeof THUMBNAIL_FONT_WEIGHTS)[number];
 
 /**
  * Launch archetype set defined by docs/thumbnails/build_plan_full.md (Phase 3 template list).
@@ -48,10 +54,12 @@ export const ThumbnailBriefSchema = z
 
     // Rendering-affecting params (stored for deterministic composition).
     face_prominence: z.number().min(0).max(1).optional(),
-    text_size_ratio: z.number().min(0.5).max(1.5).optional(),
-    colour_temperature: z.string().trim().optional(),
-    contrast_level: z.string().trim().optional(),
-    font_weight: z.string().trim().optional(),
+    // Aligned to doc contract scale [0..1].
+    text_size_ratio: z.number().min(0).max(1).optional(),
+    colour_temperature: z.enum(THUMBNAIL_COLOUR_TEMPERATURES).optional(),
+    contrast_level: z.enum(THUMBNAIL_CONTRAST_LEVELS).optional(),
+    font_family: z.string().trim().min(1).max(80).optional(),
+    font_weight: z.enum(THUMBNAIL_FONT_WEIGHTS).optional(),
 
     // Evidence linking.
     primary_frame_id: z.string().optional(),

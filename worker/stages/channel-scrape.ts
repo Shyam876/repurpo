@@ -262,9 +262,14 @@ export async function runChannelScrapeJobStage(channelScrapeJobId: string): Prom
     return;
   }
 
-  // Weekly quota safety: one scrape per creator per week max.
+  // Weekly quota safety: one scrape per creator per week max (bypass when user explicitly reconnects).
   const lastScrapedAt = job.connection.lastScrapedAt;
-  if (lastScrapedAt && safeNow().getTime() - lastScrapedAt.getTime() < ONE_WEEK_MS) {
+  const bypassWeeklyQuota = job.forceRefresh === true;
+  if (
+    !bypassWeeklyQuota &&
+    lastScrapedAt &&
+    safeNow().getTime() - lastScrapedAt.getTime() < ONE_WEEK_MS
+  ) {
     await prisma.channelScrapeJob.update({
       where: { id: channelScrapeJobId },
       data: {

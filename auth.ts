@@ -3,8 +3,8 @@ import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import { prisma } from "@/lib/db";
+import { enqueueChannelScrapeAfterGoogleSignIn } from "@/lib/channel-scrape/enqueue-channel-scrape";
 import bcrypt from "bcryptjs";
-import { NextResponse } from "next/server";
 import type { NextAuthConfig } from "next-auth";
 
 export const config = {
@@ -13,6 +13,9 @@ export const config = {
     Google({
       clientId: process.env.GOOGLE_CLIENT_ID ?? "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+      // If the user already has an account with the same email (e.g. email/password),
+      // link the Google OAuth account instead of failing with OAuthAccountNotLinked.
+      allowDangerousEmailAccountLinking: true,
       authorization: {
         params: {
           // Always request YouTube readonly scope on Google sign-in for MVP.
@@ -128,17 +131,10 @@ export const config = {
           select: { id: true },
         });
 
-        // If the OAuth "connect/callback" endpoint isn't being reached,
-        // we still want a ChannelScrapeJob row so downstream scraping
-        // can be triggered deterministically.
-        await prisma.channelScrapeJob.create({
-          data: {
-            userId,
-            connectionId: connection.id,
-            youtubeChannelId: null,
-            status: "queued",
-            progress: 0,
-          },
+        // Enqueue Track A channel scrape when Redis is available (same as connect callback).
+        await enqueueChannelScrapeAfterGoogleSignIn({
+          userId,
+          connectionId: connection.id,
         });
       } catch (err) {
         // Never block login on connection persistence.
@@ -168,17 +164,6 @@ export const config = {
         session.user.id = (token.id as string) ?? token.sub ?? "";
       }
       return session;
-    },
-    authorized({ request, auth }) {
-      const pathname = request.nextUrl.pathname;
-      const isProtected =
-        pathname.startsWith("/dashboard") || pathname.startsWith("/project/");
-      if (isProtected && !auth) {
-        const loginUrl = new URL("/login", request.url);
-        loginUrl.searchParams.set("callbackUrl", pathname);
-        return NextResponse.redirect(loginUrl);
-      }
-      return true;
     },
   },
   pages: {

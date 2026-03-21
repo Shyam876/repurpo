@@ -34,6 +34,25 @@ export function ThumbnailV1Panel({ projectId }: Props) {
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
   const [photoUploadMessage, setPhotoUploadMessage] = useState<string | null>(null);
+  const [tasteModelUi, setTasteModelUi] = useState<"loading" | "ready" | "none" | "err">("loading");
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/v1/creator/taste-model", { cache: "no-store" });
+        if (cancelled) return;
+        if (res.status === 404) setTasteModelUi("none");
+        else if (res.ok) setTasteModelUi("ready");
+        else setTasteModelUi("err");
+      } catch {
+        if (!cancelled) setTasteModelUi("err");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!jobId) return;
@@ -162,7 +181,28 @@ export function ThumbnailV1Panel({ projectId }: Props) {
     <section className="mt-8 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
       <h2 className="text-lg font-semibold text-zinc-100">Thumbnail Flow (v1)</h2>
       <p className="mt-2 text-sm text-zinc-400">
-        Uses the new thumbnail endpoints: generate, poll, and variant selection learning.
+        Track B/C: generate, poll job status, optional reference photos, and variant selection (updates your taste
+        model). Best results when{" "}
+        <strong className="font-medium text-zinc-300">Understand your video</strong> above has finished so a
+        transcript exists — or after you run the main processing job from the kit below.
+      </p>
+      <p className="mt-2 text-xs text-zinc-500">
+        Track A (style):{" "}
+        {tasteModelUi === "loading"
+          ? "Checking taste model…"
+          : tasteModelUi === "ready"
+            ? "Personal taste model loaded (from YouTube channel scrape)."
+            : tasteModelUi === "none"
+              ? (
+                  <>
+                    Optional —{" "}
+                    <a href="/dashboard" className="underline hover:text-zinc-300">
+                      connect YouTube
+                    </a>{" "}
+                    to personalize style from your channel thumbnails.
+                  </>
+                )
+              : "Could not load taste model status."}
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">

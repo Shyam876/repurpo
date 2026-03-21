@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
-import { jobsQueue, JOB_NAME_CHANNEL_SCRAPE } from "@/lib/queue";
+import { enqueueChannelScrapeAfterExplicitConnect } from "@/lib/channel-scrape/enqueue-channel-scrape";
 
 export const runtime = "nodejs";
 
@@ -97,48 +97,20 @@ export async function GET(_req: NextRequest) {
     select: { id: true },
   });
 
-  // Enqueue background channel scrape job (Phase 1.2 stub for now).
-  const channelScrapeJob = await prisma.channelScrapeJob.create({
-    data: {
+  let queueMissing = false;
+  if (tokenStatus === "valid") {
+    const scrapeResult = await enqueueChannelScrapeAfterExplicitConnect({
       userId,
       connectionId: connection.id,
-      youtubeChannelId: null,
-      status: "queued",
-      progress: 0,
-    },
-  });
-
-  try {
-    if (!jobsQueue) {
-      await prisma.channelScrapeJob.update({
-        where: { id: channelScrapeJob.id },
-        data: { status: "failed", error: "Job queue disabled (REDIS_URL missing in web process)" },
-      });
-      return NextResponse.redirect(
-        `/dashboard?youtubeConnected=${tokenStatus === "valid" ? 1 : 0}&youtubeTokenStatus=${encodeURIComponent(
-          tokenStatus
-        )}&queueMissing=1`
-      );
-    }
-
-    await jobsQueue.add(
-      JOB_NAME_CHANNEL_SCRAPE,
-      { channelScrapeJobId: channelScrapeJob.id },
-      { jobId: channelScrapeJob.id }
-    );
-  } catch (err) {
-    // If enqueue fails, we don't want to block user connection; we just keep the scrape job row with error.
-    await prisma.channelScrapeJob.update({
-      where: { id: channelScrapeJob.id },
-      data: { status: "failed", error: err instanceof Error ? err.message : String(err) },
     });
+    queueMissing = scrapeResult.queueMissing;
   }
 
-  // Redirect to dashboard with explicit result so it's visible during testing.
-  const redirectUrl = `/dashboard?youtubeConnected=${tokenStatus === "valid" ? 1 : 0}&youtubeTokenStatus=${encodeURIComponent(
-    tokenStatus
-  )}`;
+  const params = new URLSearchParams();
+  params.set("youtubeConnected", tokenStatus === "valid" ? "1" : "0");
+  params.set("youtubeTokenStatus", tokenStatus);
+  if (queueMissing) params.set("queueMissing", "1");
 
-  return NextResponse.redirect(redirectUrl);
+  return NextResponse.redirect(`/dashboard?${params.toString()}`);
 }
 

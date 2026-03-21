@@ -104,7 +104,27 @@ model Project {
 
   thumbnailGenerationJobs ThumbnailGenerationJob[]
 
+  artifactPipelineRuns ArtifactPipelineRun[]
+
   @@index([userId])
+}
+
+// Post-upload Tier A+B artifact pipeline (transcript, analysis, copy, captions). Parent + child Job rows.
+model ArtifactPipelineRun {
+  id        String @id @default(cuid())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  rootJobId String  @unique
+  rootJob   Job     @relation("PipelineRootJob", fields: [rootJobId], references: [id], onDelete: Cascade)
+  status    String  @default("queued") // queued | running | completed | failed
+  currentStep String?
+  error     String? @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  stepJobs Job[] @relation("PipelineStepJobs")
+
+  @@index([projectId])
 }
 
 model Job {
@@ -120,10 +140,26 @@ model Job {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  // Artifact pipeline: root job owns JobOutputs; child jobs are per-step retries/status.
+  parentJobId String?
+  parentJob   Job?    @relation("ArtifactChildJobs", fields: [parentJobId], references: [id], onDelete: SetNull)
+  childJobs   Job[]   @relation("ArtifactChildJobs")
+  artifactPipelineRunId String?
+  artifactPipelineRun   ArtifactPipelineRun? @relation("PipelineStepJobs", fields: [artifactPipelineRunId], references: [id], onDelete: SetNull)
+  pipelineRootFor       ArtifactPipelineRun? @relation("PipelineRootJob")
+  pipelineStep String? // ingest | transcript | analysis | captions | copy (null = legacy process job or root)
+  stepIndex    Int?    // 0..n for ordering child steps
+  artifactRootJobId String?
+  artifactRootJob   Job?    @relation("ArtifactRootOutputs", fields: [artifactRootJobId], references: [id], onDelete: SetNull)
+  jobsUsingAsRoot   Job[]   @relation("ArtifactRootOutputs")
+
   project Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
   outputs JobOutput[]
 
   @@index([projectId])
+  @@index([parentJobId])
+  @@index([artifactPipelineRunId])
+  @@index([artifactRootJobId])
 }
 
 model JobOutput {
@@ -212,6 +248,7 @@ model CreatorTasteModel {
   textSizeRatio Float?
   colourTemperature String?
   contrastLevel String?
+  fontFamily String?
   fontWeight String?
 
   // Legacy/extra storage for future dimensions and debug metadata.
@@ -296,6 +333,7 @@ model ThumbnailBrief {
   textSizeRatio Float?
   colourTemperature String?
   contrastLevel String?
+  fontFamily String?
   fontWeight String?
   topicTags String[] @default([])
   useUploadedPhoto Boolean @default(false)
@@ -352,6 +390,16 @@ model ThumbnailVariant {
   renderTextColour String? // white | black
   textSizeRatioOverride Float?
   fontWeightOverride String?
+  headlineTextOverride String?
+  subTextOverride String?
+  templateId String?
+  templateVersion String?
+  lutId String?
+  lutIntensity Float?
+  manifestHash String?
+  renderMetadata Json?
+  extensionUsed Boolean @default(false)
+  extensionQuality String?
 
   // Storage of the final composed image(s).
   imageStorageKey String?
@@ -362,12 +410,31 @@ model ThumbnailVariant {
 
   // Selection history row(s)
   selectionEvents ThumbnailSelectionEvent[]
+  renders ThumbnailVariantRender[]
 
   @@index([userId])
   @@index([briefId])
 
   // Enforce exactly one persisted variant record per allowed type per brief.
   @@unique([briefId, variantType])
+}
+
+model ThumbnailVariantRender {
+  id String @id @default(cuid())
+
+  variantId String
+  variant ThumbnailVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  format String // youtube | instagram | linkedin
+  width Int
+  height Int
+  storageKey String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([variantId])
+  @@unique([variantId, format])
 }
 
 model ThumbnailSelectionEvent {
@@ -517,6 +584,9 @@ model ChannelScrapeJob {
   connection CreatorYoutubeConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
 
   youtubeChannelId String?
+
+  /// When true (dashboard / explicit OAuth reconnect), worker bypasses the weekly scrape quota.
+  forceRefresh Boolean @default(false)
 
   status ChannelScrapeJobStatus @default(queued)
   progress Int? // 0-100

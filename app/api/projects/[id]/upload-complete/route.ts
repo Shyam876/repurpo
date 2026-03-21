@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
 import { s3 } from "@/lib/storage";
 import { jobsQueue, JOB_NAME_PREPARE_FRAMES } from "@/lib/queue";
+import { startArtifactPipelineForProject } from "@/lib/artifact-pipeline/start";
 
 export const runtime = "nodejs";
 
@@ -98,6 +99,7 @@ export async function POST(
   }
 
   const queueEnabled = Boolean(jobsQueue);
+
   await prisma.project.update({
     where: { id: project.id },
     data: {
@@ -112,14 +114,44 @@ export async function POST(
     },
   });
 
+  let artifactResult: Awaited<ReturnType<typeof startArtifactPipelineForProject>> | null = null;
+  const artifactWarnings: string[] = [];
+
   if (jobsQueue) {
     jobsQueue
       .add(JOB_NAME_PREPARE_FRAMES, { projectId: project.id })
       .catch((e) => console.error("Failed to enqueue prepareFrames:", e));
+
+    try {
+      artifactResult = await startArtifactPipelineForProject(project.id);
+      artifactWarnings.push(...(artifactResult.warnings ?? []));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("Failed to start artifact pipeline:", e);
+      artifactWarnings.push(`Artifact pipeline start error: ${msg}`);
+    }
+  } else {
+    artifactWarnings.push(
+      "Job queue is not configured (REDIS_URL). Candidate frames and the Tier A+B artifact pipeline will not run until Redis is configured."
+    );
   }
 
   return NextResponse.json(
-    { ok: true, sourceStorageKey: storageKey },
+    {
+      ok: true,
+      sourceStorageKey: storageKey,
+      queueConfigured: queueEnabled,
+      artifactPipeline: artifactResult
+        ? {
+            started: artifactResult.started,
+            pipelineRunId: artifactResult.pipelineRunId ?? null,
+            rootJobId: artifactResult.rootJobId ?? null,
+            firstStepJobId: artifactResult.firstStepJobId ?? null,
+            warnings: artifactResult.warnings,
+          }
+        : null,
+      warnings: artifactWarnings,
+    },
     { status: 200 }
   );
 }

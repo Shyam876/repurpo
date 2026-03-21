@@ -73,6 +73,14 @@ export async function runThumbnailsStage(jobId: string): Promise<void> {
     return;
   }
 
+  if (process.env.THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE?.trim().toLowerCase() === "true") {
+    console.log(
+      `[${jobId}] Skipping legacy Gemini/compose thumbnails stage (THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE=true). ` +
+        `Use Track B/C via ThumbnailGenerationJob.`
+    );
+    return;
+  }
+
   const platforms = Array.isArray(config?.platforms) ? (config.platforms as string[]) : [];
   if (!platforms.length) {
     return;

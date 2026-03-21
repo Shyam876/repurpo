@@ -6,6 +6,6 @@
     "noEmit": false,
     "outDir": "./dist-worker"
   },
-  "include": ["worker/**/*.ts", "lib/db.ts"],
+  "include": ["worker/**/*.ts", "lib/**/*.ts", "scripts/**/*.ts"],
   "exclude": ["node_modules"]
 }
