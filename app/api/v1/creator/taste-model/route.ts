@@ -174,6 +174,7 @@ export async function PATCH(req: NextRequest) {
     data: {
       ...patch,
       source: "explicit_pref",
+      ...(body.archetype != null ? { oscillationGuard: false } : {}),
       parameters: mergeParametersWithExplicitDimensions(
         existing.parameters,
         incomingExplicitDims

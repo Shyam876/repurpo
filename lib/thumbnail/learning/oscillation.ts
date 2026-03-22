@@ -1,9 +1,8 @@
 import { prisma } from "@/lib/db";
-import type { ThumbnailArchetype } from "@/lib/thumbnail/contracts/ThumbnailBrief";
 
-const SELECTION_WINDOW = 10;
-/** If the last N selections span this many distinct brief archetypes, treat as oscillation (Phase 6.5). */
-const DISTINCT_THRESHOLD = 4;
+/** Blueprint §18.2: last 5 user selections, ≥3 distinct brief archetypes → `oscillationGuard`. */
+const SELECTION_WINDOW = 5;
+const DISTINCT_THRESHOLD = 3;
 
 type TasteParams = {
   learning_paused?: boolean;
@@ -34,8 +33,9 @@ export function mergeTasteParameters(
 }
 
 /**
- * After a selection-driven taste update, evaluate whether the creator's choices are oscillating.
- * If so, pause learning and snap archetype back toward the last channel-scrape baseline.
+ * After a selection-driven taste update, detect oscillation (many distinct archetypes in a short window).
+ * Sets `oscillationGuard` — archetype / archetype-confidence learning pauses until explicit archetype in settings.
+ * Legacy rows may still have `parameters.learning_paused` (full pause); this path does not set that flag.
  */
 export async function detectOscillationAndMaybePause(userId: string): Promise<void> {
   const events = await prisma.thumbnailSelectionEvent.findMany({
@@ -58,8 +58,7 @@ export async function detectOscillationAndMaybePause(userId: string): Promise<vo
 
   const p = asParams(tm.parameters);
   if (p.learning_paused === true) return;
-
-  const baseline = (p.scrape_baseline_archetype as ThumbnailArchetype | undefined) ?? "text_dominant";
+  if (tm.oscillationGuard) return;
 
   const rawParams =
     tm.parameters && typeof tm.parameters === "object" && !Array.isArray(tm.parameters)
@@ -69,16 +68,11 @@ export async function detectOscillationAndMaybePause(userId: string): Promise<vo
   await prisma.creatorTasteModel.update({
     where: { userId },
     data: {
-      archetype: baseline,
-      archetypeConfidence: Math.min(tm.archetypeConfidence, 0.45),
-      source: "channel_scrape",
-      archetypeLocked: false,
-      archetypeLockedAt: null,
+      oscillationGuard: true,
       parameters: {
         ...rawParams,
-        learning_paused: true,
         oscillation_detected_at: new Date().toISOString(),
-        oscillation_reason: "distinct_archetypes_in_last_10_selections",
+        oscillation_reason: "distinct_archetypes_in_last_5_selections",
         oscillation_distinct_count: distinct,
       },
     },
@@ -88,11 +82,10 @@ export async function detectOscillationAndMaybePause(userId: string): Promise<vo
     data: {
       userId,
       source: "user_selection",
-      reason: "oscillation_pause",
+      reason: "oscillation_guard",
       beforeParams: { archetype: tm.archetype, archetypeConfidence: tm.archetypeConfidence },
       afterParams: {
-        archetype: baseline,
-        learning_paused: true,
+        oscillationGuard: true,
         distinctArchetypesInWindow: distinct,
       },
       observed: { window: SELECTION_WINDOW, archetypes },

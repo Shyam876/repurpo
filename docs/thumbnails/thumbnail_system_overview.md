@@ -2,7 +2,7 @@
 
 This document is a **high-level** description of how thumbnail generation works in Repurpo: what problems it solves, how a creator moves through the product, and how the major pieces fit together. It is meant for onboarding and planning, not as an implementation blueprint.
 
-For deeper technical mapping, see **`ARCHITECTURE_ALIGNMENT.md`**. For execution checklists and phase plans, see **`build_plan_full.md`** and the phase-specific docs in this folder.
+For deeper technical mapping, see **`ARCHITECTURE_ALIGNMENT.md`**. For execution checklists and phase plans, see **`build_plan_full.md`** and the phase-specific docs in this folder. For the **end-to-end hybrid pipeline** (segmentation → Flux background → composite → coherence → code text), use **`hybrid_pipeline_implementation_blueprint.md`** as the detailed engineering blueprint.
 
 ---
 
@@ -73,6 +73,7 @@ Those belong in **internal** engineering docs and code, not in this overview.
 | Document | Use |
 |----------|-----|
 | `build_plan_full.md` | Phased roadmap and release gates |
+| `hybrid_pipeline_implementation_blueprint.md` | Full hybrid architecture: modules, DB, APIs, queue, fallbacks, sprints (internal build spec) |
 | `ARCHITECTURE_ALIGNMENT.md` | Spec ↔ implementation mapping (for engineers) |
 | `phase5_selection_ui_execution_plan.md` | Selection UI and learning UX |
 | `implementation_gap_notes.md` | Known deltas vs the original product spec |

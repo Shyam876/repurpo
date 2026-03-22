@@ -11,12 +11,13 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
-    "db:wipe": "ts-node --project tsconfig.worker.json -r dotenv/config scripts/wipe-database.ts",
-    "db:validate-e2e": "ts-node --project tsconfig.worker.json -r dotenv/config scripts/validate-e2e-data.ts",
-    "worker": "ts-node --project tsconfig.worker.json worker/job-worker.ts",
-    "s3-get-object": "ts-node --project tsconfig.worker.json -r dotenv/config worker/s3-get-object.ts",
-    "rough:thumbnails": "ts-node --project tsconfig.worker.json -r dotenv/config worker/rough-thumbnails.ts",
-    "cleanup:phase": "ts-node --project tsconfig.worker.json -r dotenv/config worker/cleanup-after-phase.ts"
+    "db:wipe": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register -r dotenv/config scripts/wipe-database.ts",
+    "db:validate-e2e": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register -r dotenv/config scripts/validate-e2e-data.ts",
+    "worker": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register worker/job-worker.ts",
+    "s3-get-object": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register -r dotenv/config worker/s3-get-object.ts",
+    "rough:thumbnails": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register -r dotenv/config worker/rough-thumbnails.ts",
+    "cleanup:phase": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register -r dotenv/config worker/cleanup-after-phase.ts",
+    "test:segmentation": "TS_NODE_PROJECT=tsconfig.worker.json node -r ./worker/register-paths.cjs -r ts-node/register scripts/test-segmentation-validation.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.32.1",
@@ -49,6 +50,7 @@
     "prisma": "^5.22.0",
     "tailwindcss": "^3.4.0",
     "ts-node": "^10.9.2",
+    "tsconfig-paths": "^4.2.0",
     "typescript": "^5.0.0"
   }
 }

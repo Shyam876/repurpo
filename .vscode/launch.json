@@ -21,15 +21,19 @@
       "request": "launch",
       "runtimeExecutable": "node",
       "runtimeArgs": [
-        "--inspect",
-        "${workspaceFolder}/node_modules/.bin/ts-node",
-        "--project",
-        "tsconfig.worker.json",
-        "worker/job-worker.ts"
+        "-r",
+        "${workspaceFolder}/worker/register-paths.cjs",
+        "-r",
+        "ts-node/register"
       ],
+      "program": "${workspaceFolder}/worker/job-worker.ts",
       "cwd": "${workspaceFolder}",
-      "console": "internalConsole",
-      "envFile": "${workspaceFolder}/.env"
+      "env": {
+        "TS_NODE_PROJECT": "tsconfig.worker.json"
+      },
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
     }
   ],
   "compounds": [

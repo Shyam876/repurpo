@@ -53,6 +53,13 @@ export const CreatorTasteModelSchema = z
         ])
       )
       .optional(),
+
+    /** Hybrid pipeline: affinity maps (optional until DB columns fully wired). */
+    template_affinity: z.record(z.number()).optional(),
+    text_template_affinity: z.record(z.number()).optional(),
+    pinned_dimensions: z.array(z.string()).optional(),
+    selection_count: z.number().int().optional(),
+    oscillation_guard: z.boolean().optional(),
   })
   .strict();
 

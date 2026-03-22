@@ -32,6 +32,12 @@ import { renderThumbnailVariantImage } from "../../lib/thumbnail/render/render-v
 import { scoreCandidateAssets, type CandidateAsset } from "../../lib/thumbnail/trackb/frame-scoring";
 import { generateThumbnailBrief } from "../../lib/thumbnail/trackb/strategy-generator";
 import { logThumbnailObs } from "../../lib/observability/thumbnail-events";
+import { isHybridThumbnailPipelineEnabled } from "../../lib/thumbnail/feature-flags";
+import { THUMBNAIL_BRIEF_HYBRID_SCHEMA_VERSION } from "../../lib/thumbnail/contracts/ThumbnailBriefHybrid";
+import { runHybridPipelineForBrief } from "../../lib/thumbnail/hybrid/pipeline/run-hybrid-pipeline";
+import { loadVideoContentContext } from "../../lib/thumbnail/trackb/video-content-context";
+import { classifyUiFrame } from "../../lib/thumbnail/trackb/ui-frame-classifier";
+import { scoreFrameForDisplay } from "../../lib/thumbnail/trackb/display-scoring";
 
 const execFileAsync = promisify(execFile);
 
@@ -166,8 +172,24 @@ export async function runThumbnailGenerationJobStage(
     throw new Error(`Project ${project.id} has no sourceStorageKey`);
   }
 
+  const hybridBriefEarly = await prisma.thumbnailBrief.findFirst({
+    where: { generationJobId: thumbnailJobId, schemaVersion: THUMBNAIL_BRIEF_HYBRID_SCHEMA_VERSION },
+  });
+  if (hybridBriefEarly && isHybridThumbnailPipelineEnabled()) {
+    await runHybridPipelineForBrief({
+      thumbnailJobId,
+      briefId: hybridBriefEarly.id,
+      userId: job.userId,
+      projectId: project.id,
+    });
+    return;
+  }
+
   const existingBrief = await prisma.thumbnailBrief.findFirst({
-    where: { generationJobId: thumbnailJobId },
+    where: {
+      generationJobId: thumbnailJobId,
+      schemaVersion: { not: THUMBNAIL_BRIEF_HYBRID_SCHEMA_VERSION },
+    },
     select: { id: true },
   });
   if (existingBrief) {
@@ -394,6 +416,35 @@ export async function runThumbnailGenerationJobStage(
       transcript: transcriptPayload,
       moments: momentsPayload,
     });
+
+    for (const e of extracted) {
+      const buf = await readFile(e.localPath);
+      const ui = await classifyUiFrame(buf);
+      const scoredRow = scored.find((s) => s.id === e.frameRowId);
+      const fc = scoredRow && scoredRow.faceQuality >= 0.3 ? 1 : 0;
+      const disp = await scoreFrameForDisplay({ imageBuffer: buf, faceCount: fc });
+      const disqualified = Boolean(ui.isUiFrame) || Boolean(scoredRow?.disqualified);
+      const scenic = disp.sharpness * (1 - Math.min(ui.uiScore, 1));
+      await prisma.videoFrame.update({
+        where: { id: e.frameRowId },
+        data: {
+          faceDetected: fc >= 1,
+          faceCount: fc,
+          expressionQuality: scoredRow?.faceQuality ?? null,
+          isUiFrame: ui.isUiFrame,
+          disqualified,
+          disqualifyReason: ui.isUiFrame ? "ui_frame" : scoredRow?.disqualified ? "quality" : null,
+          lightingScore: scoredRow?.lighting ?? null,
+          compositeScore: disp.compositeScore,
+          scenicScore: scenic,
+        },
+      });
+      if (scoredRow && ui.isUiFrame) {
+        scoredRow.disqualified = true;
+        scoredRow.reasons.push("ui_frame");
+      }
+    }
+
     const eligible = scored.filter((s) => !s.disqualified).sort((a, b) => b.finalScore - a.finalScore);
     const picked = (eligible.length > 0 ? eligible : scored.sort((a, b) => b.finalScore - a.finalScore)).slice(0, 5);
     const primary = picked[0];
@@ -468,7 +519,8 @@ export async function runThumbnailGenerationJobStage(
 
     const tasteModel = await prisma.creatorTasteModel.findUnique({ where: { userId: job.userId } });
     const mappedTasteModel = tasteModel ? mapCreatorTasteModelToContract(tasteModel) : null;
-    const topicTags = Array.from(
+    const videoContentContext = await loadVideoContentContext(project.id);
+    const topicTagsHeuristic = Array.from(
       new Set(
         [project.title ?? "", ...(chaptersPayload?.chapters ?? []).map((c) => c.title ?? "")]
           .join(" ")
@@ -478,6 +530,7 @@ export async function runThumbnailGenerationJobStage(
           .slice(0, 12)
       )
     );
+    const topicTags = videoContentContext.topicTags.length > 0 ? videoContentContext.topicTags : topicTagsHeuristic;
     const brief = ThumbnailBriefSchema.parse(
       {
         ...(await generateThumbnailBrief({
@@ -488,6 +541,7 @@ export async function runThumbnailGenerationJobStage(
           topFrameIds: picked.filter((p) => p.kind === "frame").map((p) => p.id),
           photoIds: picked.filter((p) => p.kind === "photo").map((p) => p.id),
           tasteModel: mappedTasteModel,
+          videoContentContext,
         })),
         topic_tags: topicTags,
         use_uploaded_photo: picked.some((p) => p.kind === "photo"),

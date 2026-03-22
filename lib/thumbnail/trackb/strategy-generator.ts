@@ -11,8 +11,9 @@ import {
   type ThumbnailEmotionTarget,
 } from "../contracts/ThumbnailBrief";
 import type { CreatorTasteModel as CreatorTasteModelContract } from "../contracts/CreatorTasteModel";
+import type { VideoContentContext } from "./video-content-context";
 
-interface StrategyInput {
+export interface StrategyInput {
   title: string | null;
   topicTags: string[];
   chapterTitles: string[];
@@ -20,6 +21,8 @@ interface StrategyInput {
   topFrameIds: string[];
   photoIds: string[];
   tasteModel: CreatorTasteModelContract | null;
+  /** Content kit / transcript context (blueprint Appendix G). */
+  videoContentContext?: VideoContentContext | null;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -75,11 +78,12 @@ function normalizeModelOutput(parsed: unknown, input: StrategyInput): unknown {
   const obj = asRecord(parsed);
   const schemaVersion =
     pickFirstString(obj, ["schemaVersion", "schema_version"]) ?? THUMBNAIL_BRIEF_SCHEMA_VERSION;
-  const headline =
-    pickFirstString(obj, ["headline_text", "headline", "title", "video_title"]) ??
-    wordsUpTo7(input.title ?? "Make Better Thumbnails");
+  const rawHeadline = pickFirstString(obj, ["headline_text", "headline", "title", "video_title"]);
+  const headline = pickHeadlineFromContext(input, rawHeadline);
+  const emotionFromContext = input.videoContentContext?.emotionTarget;
   const emotion =
-    pickFirstString(obj, ["emotion_target", "emotion"]) ?? inferEmotionFromTitle(input.title);
+    pickFirstString(obj, ["emotion_target", "emotion"]) ??
+    (emotionFromContext ? emotionFromContext : inferEmotionFromTitle(input.title));
   const archetype =
     pickFirstString(obj, ["archetype"]) ?? (input.tasteModel?.archetype ?? "text_dominant");
 
@@ -155,6 +159,24 @@ function wordsUpTo7(s: string): string {
     .join(" ");
 }
 
+function isPlaceholderHeadline(s: string): boolean {
+  const t = s.toLowerCase().trim();
+  if (!t) return true;
+  if (/test-v|placeholder/.test(t)) return true;
+  if (/^v\d+\.\d+/i.test(t)) return true;
+  return false;
+}
+
+function pickHeadlineFromContext(input: StrategyInput, modelHeadline: string | undefined): string {
+  const fromKit = input.videoContentContext?.topTitle?.trim();
+  if (fromKit && fromKit.length > 0) return wordsUpTo7(fromKit);
+  const candidate = modelHeadline ?? input.title ?? "";
+  if (!isPlaceholderHeadline(candidate)) return wordsUpTo7(candidate);
+  const projectTitle = input.title?.trim();
+  if (projectTitle && !isPlaceholderHeadline(projectTitle)) return wordsUpTo7(projectTitle);
+  return "Make Better Thumbnails";
+}
+
 function inferEmotionFromTitle(title: string | null): ThumbnailEmotionTarget {
   const t = (title ?? "").toLowerCase();
   if (/(secret|why|how|mistake|truth|shocking|unexpected|\?)/.test(t)) return "curiosity";
@@ -166,13 +188,12 @@ function inferEmotionFromTitle(title: string | null): ThumbnailEmotionTarget {
 
 function deterministicFallback(input: StrategyInput) {
   const fallbackArchetype: ThumbnailArchetype = (input.tasteModel?.archetype as ThumbnailArchetype) ?? "text_dominant";
-  const headlineRaw = input.title && input.title.trim().length > 0 ? input.title : "Make Better Thumbnails";
-  const headline = wordsUpTo7(headlineRaw);
+  const headline = pickHeadlineFromContext(input, undefined);
   return {
     schemaVersion: THUMBNAIL_BRIEF_SCHEMA_VERSION,
     headline_text: headline || "Make Better Thumbnails",
     sub_text: undefined,
-    emotion_target: inferEmotionFromTitle(input.title),
+    emotion_target: input.videoContentContext?.emotionTarget ?? inferEmotionFromTitle(input.title),
     archetype: fallbackArchetype,
     face_prominence: input.tasteModel?.face_prominence ?? 0.5,
     text_size_ratio: Math.max(0, Math.min(1, input.tasteModel?.text_size_ratio ?? 0.6)),

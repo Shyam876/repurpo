@@ -27,6 +27,10 @@ This document states how the **repurpo** implementation maps to the **three-trac
 | **Background AI** | Optional fal/SDXL for extension only | **Stub** + env gate (`lib/thumbnail/background/background-extension.ts`); safe fallback always |
 | **Legacy thumbnails** | — | `THUMBNAIL_DISABLE_LEGACY_GEMINI_STAGE` cutover; Track B/C is canonical |
 
+## Hybrid pipeline (segmentation + Flux + coherence)
+
+Implementation blueprint (modules, migrations, APIs, queue, fallbacks): **`hybrid_pipeline_implementation_blueprint.md`**. Update this alignment table when hybrid stages land in `lib/thumbnail/hybrid/` and `worker/stages/`.
+
 ## Optional / backlog (not blocking architecture)
 
 - **Production background extension**: wire image model + QA batch (50+ examples) per spec risk section.

@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 import { aggregateCreatorTasteModelFromChannelScrape } from "@/lib/thumbnail/aggregate/aggregate-creator-taste-model-from-channel-scrape";
 import { CREATOR_THUMBNAIL_STYLE_ANALYSIS_SCHEMA_VERSION } from "@/lib/thumbnail/contracts/CreatorThumbnailStyleAnalysis";
@@ -103,6 +105,8 @@ export async function resetTasteModelToChannelBaseline(userId: string): Promise<
       source: "channel_scrape",
       archetypeLocked: false,
       archetypeLockedAt: null,
+      oscillationGuard: false,
+      selectionCount: 0,
       parameters: baselineParams,
     },
     update: {
@@ -119,6 +123,10 @@ export async function resetTasteModelToChannelBaseline(userId: string): Promise<
       source: "channel_scrape",
       archetypeLocked: false,
       archetypeLockedAt: null,
+      oscillationGuard: false,
+      selectionCount: 0,
+      templateAffinity: Prisma.JsonNull,
+      textTemplateAffinity: Prisma.JsonNull,
       parameters: baselineParams,
     },
   });

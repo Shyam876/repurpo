@@ -5,9 +5,18 @@ import path from "path";
 
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
-import { downloadToFile, uploadBuffer } from "@/lib/storage";
+import { downloadToFile, getObjectBuffer, uploadBuffer } from "@/lib/storage";
 import { composeTrackCVariant } from "@/lib/thumbnail/render/trackc-composer";
 import type { ThumbnailVariantType } from "@/lib/thumbnail/contracts/ThumbnailBrief";
+import { parseThumbnailBriefHybrid } from "@/lib/thumbnail/contracts/ThumbnailBriefHybrid";
+import type { ForegroundAsset, VariantSpec } from "@/lib/thumbnail/contracts/ThumbnailBriefHybrid";
+import { buildPlacementMap } from "@/lib/thumbnail/hybrid/placement/build-placement-map";
+import {
+  compositeTextOnImage,
+  pickTextColoursFromComposite,
+  renderTextLayer,
+} from "@/lib/thumbnail/hybrid/text/render-text-layer";
+import { defaultVariantSpecs } from "@/lib/thumbnail/hybrid/variants/default-variant-specs";
 
 export const runtime = "nodejs";
 const MAX_HEADLINE_WORDS = 7;
@@ -57,6 +66,75 @@ export async function POST(
     },
   });
   if (!variant) return NextResponse.json({ error: "Variant not found" }, { status: 404 });
+
+  if (variant.compositePostCoherenceKey && variant.brief.schemaVersion === "hybrid-v1" && variant.brief.foregroundAssets) {
+    const briefRow = variant.brief;
+    const variantSpecs =
+      (briefRow.variantSpecs as VariantSpec[] | null | undefined) ?? defaultVariantSpecs();
+    const hybrid = parseThumbnailBriefHybrid({
+      schemaVersion: "hybrid-v1",
+      headline_text: headlineText,
+      sub_text: subText,
+      emotion_target: briefRow.emotionTarget,
+      archetype: briefRow.archetype,
+      face_prominence: briefRow.faceProminence ?? undefined,
+      text_size_ratio: briefRow.textSizeRatio ?? undefined,
+      colour_temperature: briefRow.colourTemperature ?? undefined,
+      contrast_level: briefRow.contrastLevel ?? undefined,
+      font_family: briefRow.fontFamily ?? "Montserrat",
+      font_weight: (briefRow.fontWeight as "regular" | "bold" | "black") ?? "bold",
+      topic_tags: briefRow.topicTags,
+      foreground_assets: briefRow.foregroundAssets as ForegroundAsset[],
+      dominant_palette_snapshot: briefRow.dominantPaletteSnapshot ?? [],
+      variant_specs: variantSpecs,
+    });
+    const placement =
+      (briefRow.placementMap as unknown as import("@/lib/thumbnail/contracts/ThumbnailBriefHybrid").PlacementMap | null) ??
+      buildPlacementMap({
+        archetype: hybrid.archetype,
+        foreground_assets: hybrid.foreground_assets,
+        text_size_ratio: hybrid.text_size_ratio ?? 0.6,
+        face_prominence: hybrid.face_prominence ?? 0.5,
+      });
+    const spec = hybrid.variant_specs.find((s) => s.variant_type === variant.variantType);
+    const templateId = variant.textTemplateId ?? spec?.text_template_id ?? "minimal_clean";
+    const postBuf = (await getObjectBuffer({ key: variant.compositePostCoherenceKey })).buffer;
+    const textColours = await pickTextColoursFromComposite(
+      postBuf,
+      placement.text_zone,
+      hybrid.dominant_palette_snapshot
+    );
+    const textPng = await renderTextLayer({
+      headline: headlineText,
+      sub_text: subText,
+      text_zone: placement.text_zone,
+      font_family: hybrid.font_family,
+      font_weight: hybrid.font_weight ?? "bold",
+      text_template: templateId,
+      canvas_width: 1280,
+      canvas_height: 720,
+      text_colours: textColours,
+    });
+    const finalJpeg = await compositeTextOnImage({ baseBuffer: postBuf, textLayerBuffer: textPng });
+    const projectId = briefRow.sourceProjectId ?? "unknown";
+    const youtubeKey = `creator/${userId}/video/${projectId}/thumb_phase3/${variant.briefId}/variant_${variant.variantType}_youtube.jpg`;
+    await uploadBuffer({ key: youtubeKey, body: finalJpeg, contentType: "image/jpeg" });
+    await prisma.thumbnailVariant.update({
+      where: { id: variant.id },
+      data: {
+        headlineTextOverride: headlineText,
+        subTextOverride: subText ?? null,
+        imageStorageKey: youtubeKey,
+      },
+    });
+    const base = req.nextUrl.origin;
+    return NextResponse.json({
+      ok: true,
+      variant_id: variant.id,
+      updated_preview_url: `${base}/api/v1/thumbnails/${variant.id}/preview`,
+    });
+  }
+
   if (!variant.sourceFrame?.storagePath) {
     return NextResponse.json({ error: "Variant source frame unavailable for rerender" }, { status: 400 });
   }

@@ -38,6 +38,7 @@ This document is an end-to-end implementation roadmap to replace the current thu
 ### Architecture vs spec (living audit)
 
 - **`docs/thumbnails/ARCHITECTURE_ALIGNMENT.md`** — three-track mapping, intentional differences, backlog.
+- **`docs/thumbnails/hybrid_pipeline_implementation_blueprint.md`** — full hybrid pipeline (SAM2/Flux/coherence/code text): file manifests, migrations, APIs, BullMQ DAG, per-stage acceptance criteria. Use this when implementing or extending that architecture.
 
 ### Execution plan documents (deep dives)
 

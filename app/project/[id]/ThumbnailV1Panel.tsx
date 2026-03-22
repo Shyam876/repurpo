@@ -46,6 +46,41 @@ type Props = {
   projectId: string;
 };
 
+type ThumbnailAssetsResponse = {
+  video_id: string;
+  frames: Array<{
+    frame_id: string;
+    timestamp_ms: number;
+    preview_url: string;
+    disqualified?: boolean;
+  }>;
+  uploaded_photos: Array<{ photo_id: string; preview_url: string }>;
+  suggested_foreground_id: string | null;
+  suggested_background_id: string | null;
+};
+
+function assetKeyFrame(id: string): string {
+  return `frame:${id}`;
+}
+
+function assetKeyPhoto(id: string): string {
+  return `photo:${id}`;
+}
+
+function parseAssetKey(key: string | null): {
+  asset_id: string;
+  asset_type: "frame" | "photo";
+} | null {
+  if (!key) return null;
+  if (key.startsWith("frame:")) {
+    return { asset_id: key.slice(6), asset_type: "frame" };
+  }
+  if (key.startsWith("photo:")) {
+    return { asset_id: key.slice(6), asset_type: "photo" };
+  }
+  return null;
+}
+
 const POLL_INTERVAL_MS = 2000;
 
 const VARIANT_TYPE_LABEL: Record<string, string> = {
@@ -104,6 +139,13 @@ export function ThumbnailV1Panel({ projectId }: Props) {
 
   const [downloadTab, setDownloadTab] = useState<Record<string, "youtube" | "instagram" | "linkedin">>({});
 
+  const [hybridUiEnabled, setHybridUiEnabled] = useState(false);
+  const [assetsPayload, setAssetsPayload] = useState<ThumbnailAssetsResponse | null>(null);
+  const [assetsState, setAssetsState] = useState<"idle" | "loading" | "ready" | "err">("idle");
+  const [primaryAssetKey, setPrimaryAssetKey] = useState<string | null>(null);
+  const [secondaryAssetKey, setSecondaryAssetKey] = useState<string | null>(null);
+  const [backgroundAssetKey, setBackgroundAssetKey] = useState<string | null>(null);
+
   const briefIdRef = useRef<string | null>(null);
   const selectedRef = useRef(false);
   const abandonSentRef = useRef(false);
@@ -121,6 +163,79 @@ export function ThumbnailV1Panel({ projectId }: Props) {
     }
     return data;
   }, [projectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cfg = await fetch("/api/v1/public/config", { cache: "no-store" });
+        if (cfg.ok) {
+          const c = (await cfg.json()) as { thumbnail_hybrid_enabled?: boolean };
+          if (!cancelled) setHybridUiEnabled(Boolean(c.thumbnail_hybrid_enabled));
+        }
+      } catch {
+        if (!cancelled) setHybridUiEnabled(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hybridUiEnabled) return;
+    let cancelled = false;
+    void (async () => {
+      setAssetsState("loading");
+      try {
+        const res = await fetch(`/api/v1/thumbnails/assets/${projectId}`, { cache: "no-store" });
+        const data = (await res.json()) as ThumbnailAssetsResponse & { error?: string };
+        if (cancelled) return;
+        if (!res.ok) {
+          setAssetsState("err");
+          return;
+        }
+        setAssetsPayload(data);
+        const eligibleFrames = data.frames.filter((f) => !f.disqualified);
+        const firstFrame = eligibleFrames[0] ?? data.frames[0];
+        const primaryFrameId = data.suggested_foreground_id ?? firstFrame?.frame_id ?? null;
+        const altFrame =
+          eligibleFrames.find((f) => f.frame_id !== primaryFrameId) ??
+          data.frames.find((f) => f.frame_id !== primaryFrameId) ??
+          null;
+        const defaultPrimary =
+          primaryFrameId != null
+            ? assetKeyFrame(primaryFrameId)
+            : data.uploaded_photos[0]
+              ? assetKeyPhoto(data.uploaded_photos[0].photo_id)
+              : null;
+        let defaultSecondary: string | null = null;
+        if (
+          data.suggested_background_id &&
+          data.suggested_background_id !== primaryFrameId
+        ) {
+          defaultSecondary = assetKeyFrame(data.suggested_background_id);
+        } else if (altFrame) {
+          defaultSecondary = assetKeyFrame(altFrame.frame_id);
+        } else if (data.uploaded_photos[1]) {
+          defaultSecondary = assetKeyPhoto(data.uploaded_photos[1].photo_id);
+        } else {
+          defaultSecondary = defaultPrimary;
+        }
+        setPrimaryAssetKey(defaultPrimary);
+        setSecondaryAssetKey(defaultSecondary);
+        setBackgroundAssetKey(
+          data.suggested_background_id ? assetKeyFrame(data.suggested_background_id) : null
+        );
+        setAssetsState("ready");
+      } catch {
+        if (!cancelled) setAssetsState("err");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hybridUiEnabled, projectId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -270,10 +385,37 @@ export function ThumbnailV1Panel({ projectId }: Props) {
     setError(null);
     setSelectionMessage(null);
     try {
+      let body: Record<string, unknown> = { video_id: projectId };
+      if (hybridUiEnabled) {
+        const primary = parseAssetKey(primaryAssetKey);
+        if (!primary) {
+          setError("Choose a primary subject (frame or photo) for hybrid generation.");
+          setLoading(false);
+          return;
+        }
+        const foreground_assets: Array<{
+          asset_id: string;
+          asset_type: "frame" | "photo";
+          role: "primary_subject" | "secondary_subject";
+        }> = [{ ...primary, role: "primary_subject" }];
+        const secondary = parseAssetKey(secondaryAssetKey);
+        if (
+          secondary &&
+          (secondary.asset_id !== primary.asset_id || secondary.asset_type !== primary.asset_type)
+        ) {
+          foreground_assets.push({ ...secondary, role: "secondary_subject" });
+        }
+        const bg = parseAssetKey(backgroundAssetKey);
+        body = {
+          video_id: projectId,
+          foreground_assets,
+          ...(bg ? { background_source_id: bg.asset_id } : {}),
+        };
+      }
       const res = await fetch("/api/v1/thumbnails/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ video_id: projectId }),
+        body: JSON.stringify(body),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 409) {
@@ -500,7 +642,10 @@ export function ThumbnailV1Panel({ projectId }: Props) {
           : "Generation limit reached";
 
   const primaryDisabled =
-    loading || generationsRemaining === 0 || jobInProgress;
+    loading ||
+    generationsRemaining === 0 ||
+    jobInProgress ||
+    (hybridUiEnabled && (assetsState !== "ready" || !primaryAssetKey));
 
   return (
     <section className="mt-8 rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
@@ -556,6 +701,87 @@ export function ThumbnailV1Panel({ projectId }: Props) {
           </a>
           ).
         </p>
+      ) : null}
+
+      {hybridUiEnabled ? (
+        <div className="mt-4 rounded border border-zinc-800 bg-zinc-900/40 p-3">
+          <p className="text-sm font-medium text-zinc-200">Hybrid pipeline — foreground & background sources</p>
+          <p className="mt-1 text-xs text-zinc-500">
+            These map to <code className="text-zinc-400">POST /api/v1/thumbnails/generate</code> with{" "}
+            <code className="text-zinc-400">foreground_assets</code> (and optional background for Flux).
+          </p>
+          {assetsState === "loading" ? (
+            <p className="mt-2 text-xs text-zinc-500">Loading frames and photos…</p>
+          ) : assetsState === "err" ? (
+            <p className="mt-2 text-xs text-amber-400/90">
+              Could not load assets. Fix the error and refresh, or disable hybrid in server config.
+            </p>
+          ) : assetsPayload ? (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs text-zinc-500">
+                Primary subject
+                <select
+                  value={primaryAssetKey ?? ""}
+                  onChange={(e) => setPrimaryAssetKey(e.target.value || null)}
+                  className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100"
+                >
+                  <option value="">— Select —</option>
+                  {assetsPayload.frames.map((f) => (
+                    <option key={f.frame_id} value={assetKeyFrame(f.frame_id)}>
+                      Frame @ {(f.timestamp_ms / 1000).toFixed(1)}s
+                      {f.disqualified ? " (low score)" : ""}
+                    </option>
+                  ))}
+                  {assetsPayload.uploaded_photos.map((p) => (
+                    <option key={p.photo_id} value={assetKeyPhoto(p.photo_id)}>
+                      Uploaded photo {p.photo_id.slice(0, 8)}…
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs text-zinc-500">
+                Secondary subject (optional)
+                <select
+                  value={secondaryAssetKey ?? ""}
+                  onChange={(e) => setSecondaryAssetKey(e.target.value || null)}
+                  className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100"
+                >
+                  <option value="">— Same as primary —</option>
+                  {assetsPayload.frames.map((f) => (
+                    <option key={`sec-${f.frame_id}`} value={assetKeyFrame(f.frame_id)}>
+                      Frame @ {(f.timestamp_ms / 1000).toFixed(1)}s
+                    </option>
+                  ))}
+                  {assetsPayload.uploaded_photos.map((p) => (
+                    <option key={`sec-${p.photo_id}`} value={assetKeyPhoto(p.photo_id)}>
+                      Uploaded photo {p.photo_id.slice(0, 8)}…
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs text-zinc-500 sm:col-span-2">
+                Background source for Flux (optional)
+                <select
+                  value={backgroundAssetKey ?? ""}
+                  onChange={(e) => setBackgroundAssetKey(e.target.value || null)}
+                  className="mt-1 w-full max-w-md rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100"
+                >
+                  <option value="">— Auto —</option>
+                  {assetsPayload.frames.map((f) => (
+                    <option key={`bg-${f.frame_id}`} value={assetKeyFrame(f.frame_id)}>
+                      Frame @ {(f.timestamp_ms / 1000).toFixed(1)}s
+                    </option>
+                  ))}
+                  {assetsPayload.uploaded_photos.map((p) => (
+                    <option key={`bg-${p.photo_id}`} value={assetKeyPhoto(p.photo_id)}>
+                      Uploaded photo {p.photo_id.slice(0, 8)}…
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       <div className="mt-4 flex flex-wrap items-center gap-3">

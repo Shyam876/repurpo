@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 
-import { isLegacyProcessJobThumbnailsDisabled } from "@/lib/thumbnail/feature-flags";
+import {
+  isHybridThumbnailPipelineEnabled,
+  isLegacyProcessJobThumbnailsDisabled,
+} from "@/lib/thumbnail/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +14,7 @@ export async function GET() {
   return NextResponse.json(
     {
       thumbnail_legacy_process_job_disabled: isLegacyProcessJobThumbnailsDisabled(),
+      thumbnail_hybrid_enabled: isHybridThumbnailPipelineEnabled(),
     },
     {
       status: 200,

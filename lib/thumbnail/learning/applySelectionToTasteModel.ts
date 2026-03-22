@@ -10,11 +10,20 @@ import {
   isLearningPausedFromParameters,
   mergeTasteParameters,
 } from "./oscillation";
+import {
+  ARCHETYPE_CONFIDENCE_MATCH_DELTA,
+  ARCHETYPE_CONFIDENCE_MISMATCH_DELTA,
+  ARCHETYPE_CONFIDENCE_STEP_MAX,
+  getTasteEmaAlpha,
+} from "./taste-ema";
 
 export type TasteModelSelectionSource = "user_selection" | "explicit_pref";
 
-const ALPHA = 0.3;
 const LOCK_CONFIDENCE = 0.95;
+
+function clamp01(n: number): number {
+  return Math.min(1, Math.max(0, n));
+}
 
 type ParamsSnapshot = {
   archetype: ThumbnailArchetype;
@@ -107,6 +116,14 @@ export async function applySelectionToTasteModel(options: {
 
   if (!brief) throw new Error(`ThumbnailBrief not found: ${briefId}`);
 
+  const variant = await prisma.thumbnailVariant.findFirst({
+    where: { id: variantId, userId },
+    select: { textTemplateId: true, backgroundTemplateKey: true },
+  });
+  if (!variant) {
+    throw new Error(`ThumbnailVariant not found for selection: ${variantId}`);
+  }
+
   const existingTasteModel = await prisma.creatorTasteModel.findUnique({
     where: { userId },
   });
@@ -138,6 +155,7 @@ export async function applySelectionToTasteModel(options: {
   }
 
   if (!existingTasteModel) {
+    const alphaInit = getTasteEmaAlpha();
     const params: TasteModelLearningParams = {
       colour_temperature_weights: brief.colourTemperature
         ? { [brief.colourTemperature]: 1 }
@@ -149,6 +167,15 @@ export async function applySelectionToTasteModel(options: {
         ? { [brief.fontWeight]: 1 }
         : undefined,
     };
+
+    let initTemplateAffinity: Record<string, number> | undefined;
+    let initTextTemplateAffinity: Record<string, number> | undefined;
+    if (variant.backgroundTemplateKey) {
+      initTemplateAffinity = emaUpdateWeights({}, variant.backgroundTemplateKey, alphaInit);
+    }
+    if (variant.textTemplateId) {
+      initTextTemplateAffinity = emaUpdateWeights({}, variant.textTemplateId, alphaInit);
+    }
 
     await prisma.creatorTasteModel.create({
       data: {
@@ -162,9 +189,12 @@ export async function applySelectionToTasteModel(options: {
         fontWeight: brief.fontWeight ?? null,
         dominantPalette: [],
         sampleCount: 0,
+        selectionCount: 1,
         source,
         archetypeLocked: false,
         parameters: params as any,
+        ...(initTemplateAffinity ? { templateAffinity: initTemplateAffinity as object } : {}),
+        ...(initTextTemplateAffinity ? { textTemplateAffinity: initTextTemplateAffinity as object } : {}),
       },
     });
 
@@ -205,6 +235,9 @@ export async function applySelectionToTasteModel(options: {
   const lockContrast = explicitDims.includes("contrast_level");
   const lockFont = explicitDims.includes("font_weight");
 
+  const alpha = getTasteEmaAlpha();
+  const oscillationGuard = existingTasteModel.oscillationGuard === true;
+
   const observedArchetype = brief.archetype;
   const currentlyLockedArchetype = existingTasteModel.archetype;
   const currentlyLocked = existingTasteModel.archetypeLocked;
@@ -239,19 +272,36 @@ export async function applySelectionToTasteModel(options: {
     nextArchetypeLocked = existingTasteModel.archetypeLocked;
     nextArchetype = existingTasteModel.archetype;
     nextConfidence = existingTasteModel.archetypeConfidence;
-  } else if (currentlyLocked) {
-    // Once locked, always keep the locked archetype; selection does not explore alternatives.
-    nextArchetypeLocked = true;
-    nextArchetype = existingTasteModel.archetype;
-    nextConfidence = (1 - ALPHA) * existingTasteModel.archetypeConfidence + ALPHA * 1;
-  } else if (allSameArchetype) {
-    nextArchetypeLocked = true;
-    nextArchetype = nonExplicit[0]!.brief.archetype;
-    nextConfidence = LOCK_CONFIDENCE;
-  } else {
-    // EMA update of confidence toward whether the selection matches the current archetype.
-    const match = existingTasteModel.archetype === observedArchetype ? 1 : 0;
-    nextConfidence = (1 - ALPHA) * existingTasteModel.archetypeConfidence + ALPHA * match;
+  } else if (!oscillationGuard) {
+    if (currentlyLocked) {
+      // Once locked, always keep the locked archetype; selection does not explore alternatives.
+      nextArchetypeLocked = true;
+      nextArchetype = existingTasteModel.archetype;
+      nextConfidence = (1 - alpha) * existingTasteModel.archetypeConfidence + alpha * 1;
+    } else if (allSameArchetype) {
+      nextArchetypeLocked = true;
+      nextArchetype = nonExplicit[0]!.brief.archetype;
+      nextConfidence = LOCK_CONFIDENCE;
+    } else {
+      const match = existingTasteModel.archetype === observedArchetype ? 1 : 0;
+      const c = existingTasteModel.archetypeConfidence;
+      if (c < ARCHETYPE_CONFIDENCE_STEP_MAX) {
+        nextConfidence = clamp01(
+          c + (match ? ARCHETYPE_CONFIDENCE_MATCH_DELTA : -ARCHETYPE_CONFIDENCE_MISMATCH_DELTA)
+        );
+      } else {
+        nextConfidence = (1 - alpha) * c + alpha * match;
+      }
+    }
+  }
+
+  let nextTemplateAffinity = (existingTasteModel.templateAffinity as CategoryWeightMap | null) ?? {};
+  let nextTextTemplateAffinity = (existingTasteModel.textTemplateAffinity as CategoryWeightMap | null) ?? {};
+  if (variant.backgroundTemplateKey) {
+    nextTemplateAffinity = emaUpdateWeights({ ...nextTemplateAffinity }, variant.backgroundTemplateKey, alpha);
+  }
+  if (variant.textTemplateId) {
+    nextTextTemplateAffinity = emaUpdateWeights({ ...nextTextTemplateAffinity }, variant.textTemplateId, alpha);
   }
 
   // Numeric params via EMA targets the selected brief's inferred rendering params.
@@ -268,11 +318,11 @@ export async function applySelectionToTasteModel(options: {
   if (!lockedMismatch) {
     if (!lockFace && brief.faceProminence != null) {
       const oldVal = nextFaceProminence ?? brief.faceProminence;
-      nextFaceProminence = (1 - ALPHA) * oldVal + ALPHA * brief.faceProminence;
+      nextFaceProminence = (1 - alpha) * oldVal + alpha * brief.faceProminence;
     }
     if (!lockText && brief.textSizeRatio != null) {
       const oldVal = nextTextSizeRatio ?? brief.textSizeRatio;
-      nextTextSizeRatio = (1 - ALPHA) * oldVal + ALPHA * brief.textSizeRatio;
+      nextTextSizeRatio = (1 - alpha) * oldVal + alpha * brief.textSizeRatio;
     }
 
     // Categorical fields: deterministic EMA-like weights (stored in parameters JSON).
@@ -282,7 +332,7 @@ export async function applySelectionToTasteModel(options: {
       paramsNext.colour_temperature_weights = emaUpdateWeights(
         paramsNext.colour_temperature_weights ?? {},
         brief.colourTemperature,
-        ALPHA
+        alpha
       );
       nextColourTemperature = argMaxDeterministic(paramsNext.colour_temperature_weights ?? {}) ?? nextColourTemperature;
     }
@@ -291,7 +341,7 @@ export async function applySelectionToTasteModel(options: {
       paramsNext.contrast_level_weights = emaUpdateWeights(
         paramsNext.contrast_level_weights ?? {},
         brief.contrastLevel,
-        ALPHA
+        alpha
       );
       nextContrastLevel = argMaxDeterministic(paramsNext.contrast_level_weights ?? {}) ?? nextContrastLevel;
     }
@@ -300,7 +350,7 @@ export async function applySelectionToTasteModel(options: {
       paramsNext.font_weight_weights = emaUpdateWeights(
         paramsNext.font_weight_weights ?? {},
         brief.fontWeight,
-        ALPHA
+        alpha
       );
       nextFontWeight = argMaxDeterministic(paramsNext.font_weight_weights ?? {}) ?? nextFontWeight;
     }
@@ -324,6 +374,9 @@ export async function applySelectionToTasteModel(options: {
       source: keepExplicitPrefSource ? "explicit_pref" : source,
       archetypeLocked: nextArchetypeLocked,
       archetypeLockedAt: nextArchetypeLocked ? existingTasteModel.archetypeLockedAt ?? new Date() : null,
+      selectionCount: { increment: 1 },
+      templateAffinity: nextTemplateAffinity as object,
+      textTemplateAffinity: nextTextTemplateAffinity as object,
       parameters: mergeTasteParameters(
         existingTasteModel.parameters,
         paramsNextToPersist as Record<string, unknown> | undefined

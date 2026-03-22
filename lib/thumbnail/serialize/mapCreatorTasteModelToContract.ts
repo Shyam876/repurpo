@@ -40,6 +40,12 @@ export function mapCreatorTasteModelToContract(tm: CreatorTasteModel): CreatorTa
       const d = getExplicitDimensions(tm.parameters);
       return d.length > 0 ? d : undefined;
     })(),
+
+    template_affinity: (tm.templateAffinity as Record<string, number> | null | undefined) ?? undefined,
+    text_template_affinity: (tm.textTemplateAffinity as Record<string, number> | null | undefined) ?? undefined,
+    pinned_dimensions: tm.pinnedDimensions?.length ? [...tm.pinnedDimensions] : undefined,
+    selection_count: tm.selectionCount ?? undefined,
+    oscillation_guard: tm.oscillationGuard ? true : undefined,
   };
 
   return CreatorTasteModelSchema.parse(contractCandidate);

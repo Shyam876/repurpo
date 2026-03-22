@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
 import { jobsQueue, redisHostForLog, JOB_NAME_THUMBNAIL_GENERATE } from "@/lib/queue";
+import { isHybridThumbnailPipelineEnabled } from "@/lib/thumbnail/feature-flags";
+import { createHybridThumbnailJob } from "@/lib/thumbnail/hybrid/enqueue-hybrid-generation";
 
 export const runtime = "nodejs";
 
@@ -47,6 +49,7 @@ export async function POST(req: NextRequest) {
   });
 
   if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+
   if (!project.sourceStorageKey) {
     return NextResponse.json({ error: "Project has no uploaded source video" }, { status: 400 });
   }
@@ -103,6 +106,61 @@ export async function POST(req: NextRequest) {
       },
       { status: 409 }
     );
+  }
+
+  const hybridBody = body as {
+    foreground_assets?: Array<{
+      asset_id: string;
+      asset_type: "frame" | "photo";
+      role: "primary_subject" | "secondary_subject" | "product";
+    }>;
+    background_source_id?: string | null;
+  };
+
+  if (isHybridThumbnailPipelineEnabled() && Array.isArray(hybridBody.foreground_assets)) {
+    if (hybridBody.foreground_assets.length === 0) {
+      return NextResponse.json(
+        { error: "foreground_assets is required and non-empty for hybrid generation" },
+        { status: 400 }
+      );
+    }
+    try {
+      const created = await createHybridThumbnailJob({
+        userId,
+        projectId: project.id,
+        projectTitle: project.title ?? null,
+        body: {
+          foreground_assets: hybridBody.foreground_assets,
+          background_source_id: hybridBody.background_source_id ?? null,
+        },
+      });
+      return NextResponse.json(
+        {
+          job_id: created.jobId,
+          jobId: created.jobId,
+          estimated_seconds: created.estimatedSeconds,
+        },
+        { status: 201 }
+      );
+    } catch (e) {
+      const code = e instanceof Error ? e.message : String(e);
+      if (code === "MISSING_FOREGROUND" || code === "INVALID_FOREGROUND_ASSET") {
+        return NextResponse.json({ error: "Invalid or forbidden asset", code: "INVALID_ASSET" }, { status: 403 });
+      }
+      if (code === "INVALID_BACKGROUND_SOURCE") {
+        return NextResponse.json({ error: "Invalid background_source_id", code: "INVALID_BACKGROUND" }, { status: 400 });
+      }
+      if (code === "SPLIT_PANEL_REQUIRES_TWO") {
+        return NextResponse.json(
+          { error: "split_panel requires two subjects", code: "split_panel_requires_two_subjects" },
+          { status: 400 }
+        );
+      }
+      if (code === "QUEUE_UNAVAILABLE") {
+        return NextResponse.json({ error: "Job queue is not configured" }, { status: 500 });
+      }
+      throw e;
+    }
   }
 
   const thumbnailJob = await prisma.thumbnailGenerationJob.create({

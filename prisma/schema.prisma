@@ -106,6 +106,8 @@ model Project {
 
   artifactPipelineRuns ArtifactPipelineRun[]
 
+  videoPhotos VideoPhoto[]
+
   @@index([userId])
 }
 
@@ -257,7 +259,14 @@ model CreatorTasteModel {
   sampleCount Int @default(0)
   lastUpdated DateTime @default(now()) @updatedAt
 
-  source String? // channel_scrape | user_selection | explicit_pref
+  source String? // channel_scrape | user_selection | explicit_pref | onboarding
+
+  // Hybrid pipeline: template affinity maps (template key → weight).
+  templateAffinity Json?
+  textTemplateAffinity Json?
+  pinnedDimensions String[] @default([])
+  selectionCount Int @default(0)
+  oscillationGuard Boolean @default(false)
 
   // After 3 consecutive selections for the same archetype, learning locks archetype.
   archetypeLocked Boolean @default(false)
@@ -310,6 +319,12 @@ model ThumbnailGenerationJob {
   // Snapshot for deterministic reconstruction (doc expects variants[] when complete).
   variantIds String[] @default([])
 
+  /// Fine-grained hybrid stage label (e.g. segmenting, generating_background).
+  currentStage String?
+  fallbackUsed String?
+  hybridPipelineVersion String?
+  partialArtifactKeys Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -351,8 +366,19 @@ model ThumbnailBrief {
   generationJobId String?
   generationJob ThumbnailGenerationJob? @relation(fields: [generationJobId], references: [id], onDelete: SetNull)
 
+  // Hybrid pipeline JSON (ForegroundAsset[], PlacementMap, VariantSpec[], etc.).
+  foregroundAssets Json?
+  backgroundSourceId String?
+  placementMap Json?
+  variantSpecs Json?
+  enhancementTemplatesDefault Json?
+  contentContextSnapshot Json?
+  dominantPaletteSnapshot String[] @default([])
+
   // Variants (exactly 4 expected by contract).
   variants ThumbnailVariant[]
+
+  segmentationResults ThumbnailSegmentationResult[]
 
   // Selection logging for EMA/divergence logic.
   selectionEvents ThumbnailSelectionEvent[]
@@ -404,6 +430,19 @@ model ThumbnailVariant {
   // Storage of the final composed image(s).
   imageStorageKey String?
   imageContrastRatio Float? // computed at render time
+
+  // Hybrid pipeline artifact keys (S3).
+  backgroundStorageKey String?
+  compositePreCoherenceKey String?
+  compositePostCoherenceKey String?
+  textLayerStorageKey String?
+  backgroundTemplateKey String?
+  fluxSeed Int?
+  regenerationCount Int @default(0)
+  regeneratedFromId String?
+  regeneratedFrom ThumbnailVariant? @relation("VariantRegeneration", fields: [regeneratedFromId], references: [id], onDelete: SetNull)
+  regenerations ThumbnailVariant[] @relation("VariantRegeneration")
+  textTemplateId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -497,6 +536,16 @@ model VideoFrame {
 
   sharpnessScore Float?
 
+  faceDetected Boolean @default(false)
+  faceCount Int?
+  expressionQuality Float?
+  isUiFrame Boolean @default(false)
+  disqualified Boolean @default(false)
+  disqualifyReason String?
+  lightingScore Float?
+  compositeScore Float?
+  scenicScore Float?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -507,6 +556,7 @@ model VideoFrame {
   @@index([userId])
   @@index([briefId])
   @@index([briefId, sharpnessScore])
+  @@index([briefId, compositeScore])
 }
 
 model VideoPhoto {
@@ -514,6 +564,9 @@ model VideoPhoto {
 
   userId String
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  projectId String?
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
   briefId String?
   brief ThumbnailBrief? @relation(fields: [briefId], references: [id], onDelete: SetNull)
@@ -530,6 +583,41 @@ model VideoPhoto {
 
   @@index([userId])
   @@index([briefId])
+  @@index([projectId])
+}
+
+/// Segmentation output for a single foreground asset (hybrid pipeline).
+model ThumbnailSegmentationResult {
+  id String @id @default(cuid())
+
+  briefId String
+  brief ThumbnailBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+
+  assetId String
+  assetType String // frame | photo
+
+  maskedPngStorageKey String
+  maskStorageKey String
+  faceBoundingBoxes Json
+  subjectBbox Json
+  provider String
+
+  /// Last validation outcome: ok | mask_too_small | subject_too_small | subject_missing | invalid_file | degraded_raw_fallback
+  validationCode String?
+  /// True when raw frame fallback was used (THUMBNAIL_ALLOW_RAW_SEGMENTATION_FALLBACK only).
+  degraded Boolean @default(false)
+
+  /// person_crop = rectangular person crop (opaque PNG); alpha_segment = SAM2 + local alpha mask.
+  subjectPipeline String @default("alpha_segment")
+  /// Bounding box in stripped-input pixel space used to build the subject crop (person_crop only).
+  cropRectSource Json?
+  /// Best detection score when using FAL person detector (person_crop).
+  detectorConfidence Float?
+
+  createdAt DateTime @default(now())
+
+  @@index([briefId])
+  @@index([briefId, assetId])
 }
 
 // ============================
