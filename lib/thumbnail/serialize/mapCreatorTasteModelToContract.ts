@@ -1,4 +1,10 @@
 import type { CreatorTasteModel as CreatorTasteModelContract } from "../contracts/CreatorTasteModel";
+import { getExplicitDimensions } from "../taste/explicitDimensions";
+
+function tasteParamsRecord(tm: { parameters?: unknown }): Record<string, unknown> {
+  const p = tm.parameters;
+  return p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : {};
+}
 import {
   CreatorTasteModelSchema,
   CREATOR_TASTE_MODEL_SCHEMA_VERSION,
@@ -25,6 +31,15 @@ export function mapCreatorTasteModelToContract(tm: CreatorTasteModel): CreatorTa
     last_updated: tm.lastUpdated ?? undefined,
 
     source: tm.source ?? undefined,
+
+    archetype_locked: tm.archetypeLocked ? true : undefined,
+
+    learning_paused: tasteParamsRecord(tm).learning_paused === true ? true : undefined,
+
+    explicit_dimensions: (() => {
+      const d = getExplicitDimensions(tm.parameters);
+      return d.length > 0 ? d : undefined;
+    })(),
   };
 
   return CreatorTasteModelSchema.parse(contractCandidate);

@@ -86,6 +86,7 @@ export async function GET(
     briefId: brief.id,
     archetype: brief.archetype,
     headlineText: brief.headlineText,
+    subText: brief.subText,
     variantIdsOrdered: job.variantIds ?? [],
     rows: variantsFromDb,
   });

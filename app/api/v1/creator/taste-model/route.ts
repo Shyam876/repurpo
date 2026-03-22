@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { ThumbnailArchetype } from "@prisma/client";
+import type { Prisma, ThumbnailArchetype } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth-server";
@@ -10,6 +10,10 @@ import {
   THUMBNAIL_FONT_WEIGHTS,
 } from "@/lib/thumbnail/contracts/ThumbnailBrief";
 import { mapCreatorTasteModelToContract } from "@/lib/thumbnail/serialize/mapCreatorTasteModelToContract";
+import {
+  dimensionsFromPatchBody,
+  mergeParametersWithExplicitDimensions,
+} from "@/lib/thumbnail/taste/explicitDimensions";
 
 export async function GET(_req: NextRequest) {
   const sessionOr401 = await requireAuth();
@@ -133,6 +137,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "No supported fields to update" }, { status: 400 });
   }
 
+  const incomingExplicitDims = dimensionsFromPatchBody(body);
   const existing = await prisma.creatorTasteModel.findUnique({ where: { userId } });
 
   const { source: _s, ...patch } = data;
@@ -155,6 +160,10 @@ export async function PATCH(req: NextRequest) {
         source: "explicit_pref",
         archetypeLocked: false,
         archetypeLockedAt: null,
+        parameters: mergeParametersWithExplicitDimensions(
+          null,
+          incomingExplicitDims
+        ) as Prisma.InputJsonValue,
       },
     });
     return NextResponse.json({ tasteModel: mapCreatorTasteModelToContract(created) }, { status: 200 });
@@ -165,6 +174,10 @@ export async function PATCH(req: NextRequest) {
     data: {
       ...patch,
       source: "explicit_pref",
+      parameters: mergeParametersWithExplicitDimensions(
+        existing.parameters,
+        incomingExplicitDims
+      ) as Prisma.InputJsonValue,
     },
   });
 

@@ -194,7 +194,7 @@ Adjust to team capacity; **API completeness (P4-A)** should precede **full stagi
 
 ## 11) Relationship to Other Phases
 
-- **Phase 5** (`build_plan_full.md` §5): Full selection UI, regenerate cap, labeled grid, job UX polish — builds on Phase 4 APIs.
+- **Phase 5** (`build_plan_full.md` §5): Full selection UI, regenerate cap, labeled grid, job UX polish — builds on Phase 4 APIs. **Deep dive:** [`phase5_selection_ui_execution_plan.md`](phase5_selection_ui_execution_plan.md).
 - **Phase 6** (`build_plan_full.md` §6): Cold-start picker, explicit prefs UI, oscillation, rescrape polish, debug history for creators — **cold-start explicitly not in Phase 4**.
 
 ---

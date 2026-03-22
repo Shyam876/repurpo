@@ -1,6 +1,7 @@
 /**
  * End-to-end DB validation for Track A (taste/scrape), artifact pipeline (Tier A+B),
- * Track B/C thumbnails (Phases 1–3), and the Phase 4 integration gate (§7.4 + multi-format renders).
+ * Track B/C thumbnails (Phases 1–3), Phase 4 integration gate (§7.4 + multi-format renders),
+ * and Phase 5 DB smoke (regenerate caps, failed-attempt limits, selection/abandon, taste parameters).
  *
  * @see docs/TESTING_full_stack_checklist.md
  *
@@ -10,6 +11,8 @@
  *
  * Optional flags (before positional args):
  *   --phase4-only   Only run user lookup + Phase 4 gate per project (faster smoke for §7.4 / multi-format).
+ *   --phase5-only   User lookup + Phase 4 gate + Phase 5 gate per project (skips Track A / heavy dumps).
+ *                   Implies Phase 4; do not combine with --phase4-only (phase5-only wins).
  *
  * Optional: NODE_ENV=production to silence Prisma query logs from lib/db.ts
  */
@@ -687,7 +690,18 @@ async function validatePhase4Integration(projectId: string, userId: string) {
   const selectionForBrief = await prisma.thumbnailSelectionEvent.count({
     where: { userId, briefId: brief.id },
   });
-  console.log(`\n  ThumbnailSelectionEvent for this brief: ${selectionForBrief} (learning loop smoke)`);
+  const selectionForProjectBriefs = await prisma.thumbnailSelectionEvent.count({
+    where: {
+      userId,
+      brief: { sourceProjectId: projectId },
+    },
+  });
+  console.log(
+    `\n  ThumbnailSelectionEvent for latest brief only: ${selectionForBrief} (learning loop smoke for current batch)`
+  );
+  console.log(
+    `  ThumbnailSelectionEvent for any brief on this project: ${selectionForProjectBriefs} (after regenerate, selections often stay on an older brief)`
+  );
 
   if (missingTypes.length === 0 && extraTypes.length === 0 && brief.variants.length === 4 && allFormatsOk) {
     console.log("\n  ✓ Phase 4 DB gate: 4 variants × 3 formats + YouTube asset path looks good.");
@@ -699,6 +713,106 @@ async function validatePhase4Integration(projectId: string, userId: string) {
     ok: false as const,
     reason: !allFormatsOk ? "missing_renders" : "variant_mismatch",
   };
+}
+
+const MAX_COMPLETED_THUMB_JOBS_PER_VIDEO = 4;
+const MAX_FAILED_THUMB_JOBS_PER_VIDEO_PER_DAY = 5;
+const FAILED_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Phase 5 DB smoke: matches `docs/thumbnails/phase5_selection_ui_execution_plan.md` server limits
+ * and learning-related rows (selection, abandon, text override, oscillation metadata).
+ */
+async function validatePhase5Integration(projectId: string, userId: string) {
+  section(`PHASE 5 — Selection / regen caps / learning (DB) — ${projectId}`);
+
+  const completed = await prisma.thumbnailGenerationJob.count({
+    where: { projectId, userId, status: "complete" },
+  });
+  const since = new Date(Date.now() - FAILED_WINDOW_MS);
+  const failed24h = await prisma.thumbnailGenerationJob.count({
+    where: {
+      projectId,
+      userId,
+      status: "failed",
+      createdAt: { gte: since },
+    },
+  });
+  const inFlight = await prisma.thumbnailGenerationJob.count({
+    where: { projectId, userId, status: { notIn: ["complete", "failed"] } },
+  });
+
+  sub("Completed jobs (policy max 4)", `${completed} / ${MAX_COMPLETED_THUMB_JOBS_PER_VIDEO}`);
+  sub("Failed jobs last 24h (policy max 5)", `${failed24h} / ${MAX_FAILED_THUMB_JOBS_PER_VIDEO_PER_DAY}`);
+  sub("In-flight jobs", inFlight);
+
+  if (completed > MAX_COMPLETED_THUMB_JOBS_PER_VIDEO) {
+    console.log("  ❌ Completed job count exceeds 1 initial + 3 regenerates.");
+    return { ok: false as const, reason: "completed_cap_exceeded" };
+  }
+  if (failed24h > MAX_FAILED_THUMB_JOBS_PER_VIDEO_PER_DAY) {
+    console.log("  ❌ Failed jobs in 24h exceed FAILED_ATTEMPT_LIMIT policy.");
+    return { ok: false as const, reason: "failed_rate_limit" };
+  }
+  if (inFlight > 1) {
+    console.log("  ⚠ More than one in-flight job — unusual; UI should block concurrent generates.");
+  }
+
+  const briefs = await prisma.thumbnailBrief.findMany({
+    where: { userId, sourceProjectId: projectId },
+    select: { id: true },
+  });
+  const briefIds = briefs.map((b) => b.id);
+
+  const selectionCount =
+    briefIds.length === 0
+      ? 0
+      : await prisma.thumbnailSelectionEvent.count({
+          where: { userId, briefId: { in: briefIds } },
+        });
+  const abandonCount =
+    briefIds.length === 0
+      ? 0
+      : await prisma.thumbnailSelectionAbandonmentEvent.count({
+          where: { userId, briefId: { in: briefIds } },
+        });
+
+  console.log(`\n  ThumbnailSelectionEvent (this project’s briefs): ${selectionCount}`);
+  console.log(`  ThumbnailSelectionAbandonmentEvent (this project’s briefs): ${abandonCount}`);
+  if (selectionCount === 0 && briefIds.length > 0) {
+    console.log("    (Manual UI: select a variant once to exercise POST …/select + taste update.)");
+  }
+
+  const tm = await prisma.creatorTasteModel.findUnique({ where: { userId } });
+  if (tm) {
+    const raw =
+      tm.parameters && typeof tm.parameters === "object" && !Array.isArray(tm.parameters)
+        ? (tm.parameters as Record<string, unknown>)
+        : {};
+    sub("taste.parameters.scrape_baseline_archetype", String(raw.scrape_baseline_archetype ?? "—"));
+    sub("taste.parameters.learning_paused", raw.learning_paused === true ? "yes" : "no");
+  } else {
+    console.log("\n  ⚠ No CreatorTasteModel — cold-start picker or channel scrape not done yet.");
+  }
+
+  const textOverrideCount = await prisma.thumbnailVariant.count({
+    where: {
+      userId,
+      headlineTextOverride: { not: null },
+      brief: { sourceProjectId: projectId },
+    },
+  });
+  console.log(`\n  Variants with headlineTextOverride (POST …/text re-render): ${textOverrideCount}`);
+
+  const oscillationHist = await prisma.creatorTasteModelUpdateHistory.count({
+    where: { userId, reason: "oscillation_pause" },
+  });
+  if (oscillationHist > 0) {
+    console.log(`  CreatorTasteModelUpdateHistory (oscillation_pause): ${oscillationHist}`);
+  }
+
+  console.log("\n  ✓ Phase 5 DB smoke: caps within policy; learning rows summarized.");
+  return { ok: true as const, reason: "ok" };
 }
 
 async function validateProjectCredits(projectId: string, userId: string) {
@@ -746,7 +860,10 @@ async function validateProject(
   projectId: string,
   userId: string,
   label: string
-): Promise<{ phase4: Awaited<ReturnType<typeof validatePhase4Integration>> | null }> {
+): Promise<{
+  phase4: Awaited<ReturnType<typeof validatePhase4Integration>> | null;
+  phase5: Awaited<ReturnType<typeof validatePhase5Integration>> | null;
+}> {
   section(`${label} — ${projectId}`);
 
   const project = await prisma.project.findFirst({
@@ -771,7 +888,7 @@ async function validateProject(
 
   if (!project) {
     console.log("  ❌ Project not found or wrong userId.");
-    return { phase4: null };
+    return { phase4: null, phase5: null };
   }
 
   console.log("  Project");
@@ -803,7 +920,8 @@ async function validateProject(
   await validateProjectCredits(projectId, userId);
 
   const phase4 = await validatePhase4Integration(projectId, userId);
-  return { phase4 };
+  const phase5 = await validatePhase5Integration(projectId, userId);
+  return { phase4, phase5 };
 }
 
 async function validateUserAccounts(userId: string) {
@@ -844,19 +962,27 @@ async function validateUserAccounts(userId: string) {
 async function main() {
   const raw = process.argv.slice(2);
   const phase4Only = raw.includes("--phase4-only");
-  const args = raw.filter((a) => a !== "--phase4-only");
+  const phase5Only = raw.includes("--phase5-only");
+  const args = raw.filter((a) => a !== "--phase4-only" && a !== "--phase5-only");
   const userId = args[0];
   const projectIds = args.slice(1);
 
   if (!userId || projectIds.length === 0) {
     console.error(
-      "Usage: npm run db:validate-e2e -- <userId> <projectId> [projectId...] [--phase4-only]"
+      "Usage: npm run db:validate-e2e -- <userId> <projectId> [projectId...] [--phase4-only | --phase5-only]"
     );
     console.error("       --phase4-only  Skip Track A / artifact dumps; only Phase 4 §7.4 + multi-format gate.");
+    console.error(
+      "       --phase5-only  Skip Track A / artifact dumps; Phase 4 + Phase 5 gates (integration through selection UI policy)."
+    );
     process.exit(1);
   }
 
-  if (phase4Only) {
+  if (phase4Only && phase5Only) {
+    console.warn("⚠ Both --phase4-only and --phase5-only set; using --phase5-only (includes Phase 4).\n");
+  }
+
+  if (phase4Only && !phase5Only) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, email: true },
@@ -887,15 +1013,49 @@ async function main() {
     return;
   }
 
+  if (phase5Only) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true },
+    });
+    if (!user) {
+      console.error("❌ User not found.");
+      process.exit(1);
+    }
+    section("PHASE 5 SMOKE (Phase 4 + Phase 5 DB gates — user + project ownership)");
+    sub("userId", user.id);
+    sub("email", user.email ?? "—");
+
+    for (const pid of projectIds) {
+      const p = await prisma.project.findFirst({
+        where: { id: pid, userId },
+        select: { id: true, title: true },
+      });
+      if (!p) {
+        console.log(`\n  ❌ Project ${pid}: not found or does not belong to this user.`);
+        continue;
+      }
+      sub("project", `${p.title ?? "(no title)"} (${p.id})`);
+      await validatePhase4Integration(pid, userId);
+      await validatePhase5Integration(pid, userId);
+    }
+
+    await prisma.$disconnect();
+    console.log(`\n${"=".repeat(64)}\nDone (phase 5 smoke: Phase 4 + Phase 5).\n`);
+    return;
+  }
+
   await validateUserAccounts(userId);
   await validateUserTrackA(userId);
   await validateUserThumbnailGlobals(userId);
 
   const phase4ByProject = new Map<string, Awaited<ReturnType<typeof validatePhase4Integration>> | null>();
+  const phase5ByProject = new Map<string, Awaited<ReturnType<typeof validatePhase5Integration>> | null>();
   let i = 1;
   for (const pid of projectIds) {
-    const { phase4 } = await validateProject(pid, userId, `PROJECT ${i}`);
+    const { phase4, phase5 } = await validateProject(pid, userId, `PROJECT ${i}`);
     phase4ByProject.set(pid, phase4);
+    phase5ByProject.set(pid, phase5);
     i += 1;
   }
 
@@ -915,10 +1075,13 @@ async function main() {
     const tjobs = await prisma.thumbnailGenerationJob.findMany({ where: { projectId: pid } });
     const allComplete = tjobs.length > 0 && tjobs.every((t) => t.status === "complete");
     const p4 = phase4ByProject.get(pid);
+    const p5 = phase5ByProject.get(pid);
     const p4Line =
       p4 == null ? "n/a" : p4.ok ? "ok" : `no (${p4.reason})`;
+    const p5Line =
+      p5 == null ? "n/a" : p5.ok ? "ok" : `no (${p5.reason})`;
     console.log(
-      `  ${pid.slice(0, 12)}… project=${Boolean(p)} artifact=${art?.status ?? "none"} thumbJobs=${tjobs.length} allComplete=${allComplete} phase4=${p4Line}`
+      `  ${pid.slice(0, 12)}… project=${Boolean(p)} artifact=${art?.status ?? "none"} thumbJobs=${tjobs.length} allComplete=${allComplete} phase4=${p4Line} phase5=${p5Line}`
     );
   }
 

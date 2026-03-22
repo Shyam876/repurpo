@@ -8,6 +8,8 @@ export type ThumbnailVariantV1 = {
   preview_url: string;
   download_url: string;
   headline_text: string;
+  /** Secondary line when present (brief or per-variant override). */
+  sub_text?: string;
   archetype: ThumbnailArchetype;
   brief_id: string;
 };
@@ -21,6 +23,7 @@ export function buildThumbnailVariantsV1Payload(options: {
   briefId: string;
   archetype: ThumbnailArchetype;
   headlineText: string;
+  subText?: string | null;
   variantIdsOrdered: string[];
   rows: Array<{
     id: string;
@@ -56,6 +59,10 @@ export function buildThumbnailVariantsV1Payload(options: {
 
   for (const v of sorted) {
     const headline_text = v.headlineTextOverride ?? headlineBase;
+    const sub_text =
+      (v.subTextOverride && v.subTextOverride.trim()) ||
+      (options.subText && options.subText.trim()) ||
+      undefined;
     const youtubeRender = v.renders.find((r) => r.format === "youtube");
     const hasAsset = Boolean(youtubeRender?.storageKey ?? v.imageStorageKey);
     const path = `/api/v1/thumbnails/${v.id}/preview`;
@@ -68,6 +75,7 @@ export function buildThumbnailVariantsV1Payload(options: {
       preview_url,
       download_url,
       headline_text,
+      ...(sub_text ? { sub_text } : {}),
       archetype: options.archetype,
       brief_id: options.briefId,
     });

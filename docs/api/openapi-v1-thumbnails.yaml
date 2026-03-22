@@ -51,6 +51,18 @@ paths:
                 properties:
                   job_id: { type: string }
                   jobId: { type: string }
+        "409":
+          description: A thumbnail job is already running for this video
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThumbnailGenerateConflict"
+        "429":
+          description: Regenerate cap reached, failed-attempt limit, or rate limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThumbnailGenerateRateLimit"
 
   /thumbnails/job/{job_id}:
     get:
@@ -76,6 +88,28 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      responses:
+        "200":
+          description: Latest completed variants plus generation slots and active job (if any)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VideoThumbnailsSummary"
+
+  /thumbnails/selection/abandon:
+    post:
+      summary: Soft-negative signal when user leaves selection without picking (per brief archetype)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [briefId]
+              properties:
+                briefId: { type: string }
+      responses:
+        "201": { description: Logged }
 
   /thumbnails/{variant_id}/preview:
     get:
@@ -102,6 +136,45 @@ paths:
 
 components:
   schemas:
+    ThumbnailGenerateConflict:
+      type: object
+      properties:
+        error: { type: string }
+        code: { type: string, enum: [JOB_IN_PROGRESS] }
+        job_id: { type: string }
+        jobId: { type: string }
+
+    ThumbnailGenerateRateLimit:
+      type: object
+      properties:
+        error: { type: string }
+        code:
+          type: string
+          enum: [REGENERATE_LIMIT, FAILED_ATTEMPT_LIMIT]
+
+    VideoThumbnailsSummary:
+      type: object
+      properties:
+        video_id: { type: string }
+        job_id: { type: string, nullable: true }
+        brief_id: { type: string, nullable: true }
+        selected_variant_id: { type: string, nullable: true }
+        completed_generation_count: { type: integer }
+        generations_remaining: { type: integer }
+        active_job:
+          nullable: true
+          type: object
+          properties:
+            id: { type: string }
+            status: { type: string }
+            progress: { type: integer, nullable: true }
+            estimatedSecondsRemaining: { type: integer, nullable: true }
+            error: { type: string, nullable: true }
+        variants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ThumbnailVariantV1"
+
     ThumbnailJobStatus:
       type: object
       properties:
@@ -141,5 +214,6 @@ components:
         preview_url: { type: string }
         download_url: { type: string }
         headline_text: { type: string }
+        sub_text: { type: string, description: Optional secondary line from brief or variant override }
         archetype: { type: string }
         brief_id: { type: string }

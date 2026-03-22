@@ -28,6 +28,26 @@ export async function GET(
   });
   if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+  const completedGenerationCount = await prisma.thumbnailGenerationJob.count({
+    where: { userId, projectId: videoId, status: "complete" },
+  });
+
+  const activeJob = await prisma.thumbnailGenerationJob.findFirst({
+    where: {
+      userId,
+      projectId: videoId,
+      status: { notIn: ["complete", "failed"] },
+    },
+    orderBy: { createdAt: "desc" },
+    select: {
+      id: true,
+      status: true,
+      progress: true,
+      estimatedSecondsRemaining: true,
+      error: true,
+    },
+  });
+
   const job = await prisma.thumbnailGenerationJob.findFirst({
     where: {
       userId,
@@ -47,6 +67,12 @@ export async function GET(
     return NextResponse.json({
       video_id: videoId,
       job_id: null,
+      brief_id: null,
+      selected_variant_id: null,
+      completed_generation_count: completedGenerationCount,
+      /** Generations remaining before the 1 initial + 3 regenerates cap (4 completed jobs max). */
+      generations_remaining: Math.max(0, 4 - completedGenerationCount),
+      active_job: activeJob,
       variants: [],
     });
   }
@@ -56,6 +82,7 @@ export async function GET(
     select: {
       id: true,
       headlineText: true,
+      subText: true,
       archetype: true,
     },
   });
@@ -64,9 +91,20 @@ export async function GET(
     return NextResponse.json({
       video_id: videoId,
       job_id: job.id,
+      brief_id: null,
+      selected_variant_id: null,
+      completed_generation_count: completedGenerationCount,
+      generations_remaining: Math.max(0, 4 - completedGenerationCount),
+      active_job: activeJob,
       variants: [],
     });
   }
+
+  const latestSelection = await prisma.thumbnailSelectionEvent.findFirst({
+    where: { briefId: brief.id, userId },
+    orderBy: { createdAt: "desc" },
+    select: { variantId: true },
+  });
 
   const variantsFromDb = await prisma.thumbnailVariant.findMany({
     where: { briefId: brief.id },
@@ -84,6 +122,7 @@ export async function GET(
     briefId: brief.id,
     archetype: brief.archetype,
     headlineText: brief.headlineText,
+    subText: brief.subText,
     variantIdsOrdered: job.variantIds ?? [],
     rows: variantsFromDb,
   });
@@ -92,6 +131,10 @@ export async function GET(
     video_id: videoId,
     job_id: job.id,
     brief_id: brief.id,
+    selected_variant_id: latestSelection?.variantId ?? null,
+    completed_generation_count: completedGenerationCount,
+    generations_remaining: Math.max(0, 4 - completedGenerationCount),
+    active_job: activeJob,
     variants,
   });
 }

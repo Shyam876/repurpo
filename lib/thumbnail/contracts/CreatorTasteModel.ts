@@ -32,6 +32,27 @@ export const CreatorTasteModelSchema = z
 
     // channel_scrape | user_selection | explicit_pref
     source: z.string().trim().optional(),
+
+    /** Learning loop: locked after 3 consecutive same-archetype selections. */
+    archetype_locked: z.boolean().optional(),
+
+    /** Selection learning paused (e.g. oscillation across many archetypes). */
+    learning_paused: z.boolean().optional(),
+
+    /** Dimensions pinned via PATCH / creator UI — selection learning skips these fields only. */
+    explicit_dimensions: z
+      .array(
+        z.enum([
+          "archetype",
+          "face_prominence",
+          "text_size_ratio",
+          "colour_temperature",
+          "contrast_level",
+          "font_weight",
+          "font_family",
+        ])
+      )
+      .optional(),
   })
   .strict();
 

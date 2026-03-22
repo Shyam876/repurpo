@@ -1,15 +1,20 @@
 import { prisma } from "@/lib/db";
 
 import type { ThumbnailArchetype, ThumbnailVariantType } from "../contracts/ThumbnailBrief";
+import {
+  getExplicitDimensions,
+  isLegacyFullExplicitPref,
+} from "../taste/explicitDimensions";
+import {
+  detectOscillationAndMaybePause,
+  isLearningPausedFromParameters,
+  mergeTasteParameters,
+} from "./oscillation";
 
 export type TasteModelSelectionSource = "user_selection" | "explicit_pref";
 
 const ALPHA = 0.3;
 const LOCK_CONFIDENCE = 0.95;
-
-function isExplicitSource(source: TasteModelSelectionSource | null | undefined): boolean {
-  return source === "explicit_pref";
-}
 
 type ParamsSnapshot = {
   archetype: ThumbnailArchetype;
@@ -87,11 +92,6 @@ export async function applySelectionToTasteModel(options: {
 }): Promise<void> {
   const { userId, briefId, selectedVariantType, source, variantId } = options;
 
-  // Explicit preference updates are handled elsewhere; learning loop must not overwrite them.
-  if (isExplicitSource(source)) {
-    return;
-  }
-
   const brief = await prisma.thumbnailBrief.findUnique({
     where: { id: briefId },
     select: {
@@ -125,8 +125,17 @@ export async function applySelectionToTasteModel(options: {
       })
     : null;
 
-  // If taste model is manually pinned, never overwrite it.
-  if (existingTasteModel?.source === "explicit_pref") return;
+  /** Legacy rows: explicit_pref with no per-dimension list → block all learning (migration path). */
+  if (
+    existingTasteModel &&
+    isLegacyFullExplicitPref(existingTasteModel.source, existingTasteModel.parameters)
+  ) {
+    return;
+  }
+
+  if (existingTasteModel && isLearningPausedFromParameters(existingTasteModel.parameters)) {
+    return;
+  }
 
   if (!existingTasteModel) {
     const params: TasteModelLearningParams = {
@@ -184,13 +193,24 @@ export async function applySelectionToTasteModel(options: {
       },
     });
 
+    await detectOscillationAndMaybePause(userId);
     return;
   }
+
+  const explicitDims = getExplicitDimensions(existingTasteModel.parameters);
+  const lockArchetype = explicitDims.includes("archetype");
+  const lockFace = explicitDims.includes("face_prominence");
+  const lockText = explicitDims.includes("text_size_ratio");
+  const lockColour = explicitDims.includes("colour_temperature");
+  const lockContrast = explicitDims.includes("contrast_level");
+  const lockFont = explicitDims.includes("font_weight");
 
   const observedArchetype = brief.archetype;
   const currentlyLockedArchetype = existingTasteModel.archetype;
   const currentlyLocked = existingTasteModel.archetypeLocked;
-  const lockedMismatch = currentlyLocked && observedArchetype !== currentlyLockedArchetype;
+  let lockedMismatch = currentlyLocked && observedArchetype !== currentlyLockedArchetype;
+  /** User-pinned archetype: still learn other dimensions even if brief archetype differs. */
+  if (lockArchetype) lockedMismatch = false;
 
   // Archetype lock rule: if same archetype selected 3 times in a row, lock it.
   const last3Selections = await prisma.thumbnailSelectionEvent.findMany({
@@ -215,7 +235,11 @@ export async function applySelectionToTasteModel(options: {
   let nextArchetype = existingTasteModel.archetype;
   let nextConfidence = existingTasteModel.archetypeConfidence;
 
-  if (currentlyLocked) {
+  if (lockArchetype) {
+    nextArchetypeLocked = existingTasteModel.archetypeLocked;
+    nextArchetype = existingTasteModel.archetype;
+    nextConfidence = existingTasteModel.archetypeConfidence;
+  } else if (currentlyLocked) {
     // Once locked, always keep the locked archetype; selection does not explore alternatives.
     nextArchetypeLocked = true;
     nextArchetype = existingTasteModel.archetype;
@@ -241,12 +265,12 @@ export async function applySelectionToTasteModel(options: {
   const learningParams = (existingTasteModel.parameters ?? {}) as TasteModelLearningParams;
   let paramsNextToPersist: TasteModelLearningParams | undefined;
 
-  if (!lockedMismatch && !isExplicitSource(source) && existingTasteModel.source !== "explicit_pref") {
-    if (brief.faceProminence != null) {
+  if (!lockedMismatch) {
+    if (!lockFace && brief.faceProminence != null) {
       const oldVal = nextFaceProminence ?? brief.faceProminence;
       nextFaceProminence = (1 - ALPHA) * oldVal + ALPHA * brief.faceProminence;
     }
-    if (brief.textSizeRatio != null) {
+    if (!lockText && brief.textSizeRatio != null) {
       const oldVal = nextTextSizeRatio ?? brief.textSizeRatio;
       nextTextSizeRatio = (1 - ALPHA) * oldVal + ALPHA * brief.textSizeRatio;
     }
@@ -254,7 +278,7 @@ export async function applySelectionToTasteModel(options: {
     // Categorical fields: deterministic EMA-like weights (stored in parameters JSON).
     const paramsNext: TasteModelLearningParams = { ...learningParams };
 
-    if (brief.colourTemperature != null) {
+    if (!lockColour && brief.colourTemperature != null) {
       paramsNext.colour_temperature_weights = emaUpdateWeights(
         paramsNext.colour_temperature_weights ?? {},
         brief.colourTemperature,
@@ -263,7 +287,7 @@ export async function applySelectionToTasteModel(options: {
       nextColourTemperature = argMaxDeterministic(paramsNext.colour_temperature_weights ?? {}) ?? nextColourTemperature;
     }
 
-    if (brief.contrastLevel != null) {
+    if (!lockContrast && brief.contrastLevel != null) {
       paramsNext.contrast_level_weights = emaUpdateWeights(
         paramsNext.contrast_level_weights ?? {},
         brief.contrastLevel,
@@ -272,7 +296,7 @@ export async function applySelectionToTasteModel(options: {
       nextContrastLevel = argMaxDeterministic(paramsNext.contrast_level_weights ?? {}) ?? nextContrastLevel;
     }
 
-    if (brief.fontWeight != null) {
+    if (!lockFont && brief.fontWeight != null) {
       paramsNext.font_weight_weights = emaUpdateWeights(
         paramsNext.font_weight_weights ?? {},
         brief.fontWeight,
@@ -281,9 +305,11 @@ export async function applySelectionToTasteModel(options: {
       nextFontWeight = argMaxDeterministic(paramsNext.font_weight_weights ?? {}) ?? nextFontWeight;
     }
 
-    // Persist categorical EMA weights for future deterministic updates.
     paramsNextToPersist = paramsNext;
   }
+
+  const keepExplicitPrefSource =
+    existingTasteModel.source === "explicit_pref" && explicitDims.length > 0;
 
   const updated = await prisma.creatorTasteModel.update({
     where: { userId },
@@ -295,10 +321,13 @@ export async function applySelectionToTasteModel(options: {
       colourTemperature: nextColourTemperature,
       contrastLevel: nextContrastLevel,
       fontWeight: nextFontWeight,
-      source,
+      source: keepExplicitPrefSource ? "explicit_pref" : source,
       archetypeLocked: nextArchetypeLocked,
       archetypeLockedAt: nextArchetypeLocked ? existingTasteModel.archetypeLockedAt ?? new Date() : null,
-      parameters: paramsNextToPersist ? (paramsNextToPersist as any) : existingTasteModel.parameters,
+      parameters: mergeTasteParameters(
+        existingTasteModel.parameters,
+        paramsNextToPersist as Record<string, unknown> | undefined
+      ),
     },
   });
 
@@ -332,5 +361,7 @@ export async function applySelectionToTasteModel(options: {
       },
     },
   });
+
+  await detectOscillationAndMaybePause(userId);
 }
 

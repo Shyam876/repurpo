@@ -81,6 +81,11 @@ export async function resetTasteModelToChannelBaseline(userId: string): Promise<
     return;
   }
 
+  const baselineParams = {
+    scrape_baseline_archetype: tasteModel.archetype,
+    scrape_baseline_at: new Date().toISOString(),
+  };
+
   await prisma.creatorTasteModel.upsert({
     where: { userId },
     create: {
@@ -98,7 +103,7 @@ export async function resetTasteModelToChannelBaseline(userId: string): Promise<
       source: "channel_scrape",
       archetypeLocked: false,
       archetypeLockedAt: null,
-      parameters: {},
+      parameters: baselineParams,
     },
     update: {
       archetype: tasteModel.archetype as ThumbnailArchetype,
@@ -114,7 +119,7 @@ export async function resetTasteModelToChannelBaseline(userId: string): Promise<
       source: "channel_scrape",
       archetypeLocked: false,
       archetypeLockedAt: null,
-      parameters: {},
+      parameters: baselineParams,
     },
   });
 }

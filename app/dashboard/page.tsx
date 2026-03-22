@@ -3,6 +3,7 @@ import { auth, signOut } from "@/auth";
 import { prisma } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { YoutubeConnectSection } from "./YoutubeConnectSection";
+import { TasteColdStartPicker } from "./TasteColdStartPicker";
 
 export default async function DashboardPage() {
   const session = await auth();
@@ -45,6 +46,12 @@ export default async function DashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
           <h1 className="text-2xl font-semibold">Dashboard</h1>
+          <a
+            href="/dashboard/settings"
+            className="text-sm text-zinc-500 underline hover:text-zinc-300"
+          >
+            Settings
+          </a>
           <form action={createProject.bind(null, userId)} className="flex items-center gap-2">
             <input
               name="title"
@@ -123,6 +130,18 @@ export default async function DashboardPage() {
       <Suspense fallback={null}>
         <YoutubeConnectSection />
       </Suspense>
+      <Suspense fallback={null}>
+        <TasteColdStartPicker />
+      </Suspense>
+
+      {(process.env.INTERNAL_TOOLS_ENABLED === "true" ||
+        (process.env.INTERNAL_TOOLS_EMAILS?.trim().length ?? 0) > 0) && (
+        <p className="mt-6 text-xs text-zinc-600">
+          <a href="/internal/taste-history" className="underline hover:text-zinc-400">
+            Internal: taste history (debug)
+          </a>
+        </p>
+      )}
 
       <p className="mt-4 text-sm text-zinc-500">
         <a href="/" className="underline hover:text-zinc-400">

@@ -13,7 +13,9 @@ export async function middleware(request: NextRequest) {
   });
   const pathname = request.nextUrl.pathname;
   const isProtected =
-    pathname.startsWith("/dashboard") || pathname.startsWith("/project/");
+    pathname.startsWith("/dashboard") ||
+    pathname.startsWith("/project/") ||
+    pathname.startsWith("/internal");
   if (isProtected && !token) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("callbackUrl", pathname);

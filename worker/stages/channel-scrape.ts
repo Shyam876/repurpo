@@ -598,6 +598,21 @@ export async function runChannelScrapeJobStage(channelScrapeJobId: string): Prom
     const existingTasteModel = await prisma.creatorTasteModel.findUnique({ where: { userId: job.userId } });
     // Respect explicit preferences: channel scrape should not overwrite pinned dimensions.
     if (existingTasteModel?.source !== "explicit_pref") {
+      const baselineMeta = {
+        scrape_baseline_archetype: tasteModel.archetype,
+        scrape_baseline_at: new Date().toISOString(),
+      };
+      const mergedParamsCreate = baselineMeta;
+      const prevParams =
+        existingTasteModel?.parameters && typeof existingTasteModel.parameters === "object"
+          ? { ...(existingTasteModel.parameters as Record<string, unknown>) }
+          : {};
+      delete prevParams.learning_paused;
+      delete prevParams.oscillation_detected_at;
+      delete prevParams.oscillation_reason;
+      delete prevParams.oscillation_distinct_count;
+      const mergedParamsUpdate = { ...prevParams, ...baselineMeta };
+
       await prisma.creatorTasteModel.upsert({
       where: { userId: job.userId },
       create: {
@@ -614,6 +629,7 @@ export async function runChannelScrapeJobStage(channelScrapeJobId: string): Prom
         source: "channel_scrape",
         archetypeLocked: false,
         archetypeLockedAt: null,
+        parameters: mergedParamsCreate,
       },
       update: {
         archetype: tasteModel.archetype,
@@ -628,6 +644,7 @@ export async function runChannelScrapeJobStage(channelScrapeJobId: string): Prom
         source: "channel_scrape",
         archetypeLocked: false,
         archetypeLockedAt: null,
+        parameters: mergedParamsUpdate,
       },
       });
     }

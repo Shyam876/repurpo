@@ -2,6 +2,8 @@
 
 This document is an end-to-end implementation roadmap to replace the current thumbnail pipeline with the architecture defined in `thumbnail_feature_plan.docx`.
 
+**Non-technical / onboarding overview (flow + architecture, no implementation blueprint):** [`thumbnail_system_overview.md`](thumbnail_system_overview.md)
+
 ## What this plan implements
 
 1. **Shared contract**: `ThumbnailBrief` (breaking-change boundary), `CreatorTasteModel`, strict `ThumbnailVariant` types.
@@ -33,12 +35,18 @@ This document is an end-to-end implementation roadmap to replace the current thu
 - **Quality gates** must be enforced at boundaries (contract validation, text rendering, contrast, AI enhancement scoping).
 - **Internal tool first** rollout is required by the doc (feature-flag the new composer/selection flow).
 
+### Architecture vs spec (living audit)
+
+- **`docs/thumbnails/ARCHITECTURE_ALIGNMENT.md`** — three-track mapping, intentional differences, backlog.
+
 ### Execution plan documents (deep dives)
 
 - Phase 1 (Track A): `docs/thumbnails/phase1_trackA_implementation_checklist.md`
 - Phase 2 (Track B): `docs/thumbnails/phase2_trackB_execution_plan.md`
 - Phase 3 (Track C): `docs/thumbnails/phase3_trackC_execution_plan.md`
 - **Phase 4 (Integration): `docs/thumbnails/phase4_integration_execution_plan.md`** — API §7, hybrid job `download_url`, staging gate, cutover, risks
+- **Phase 5 (Selection UI): `docs/thumbnails/phase5_selection_ui_execution_plan.md`** — 2×2 labeled grid, regen cap, inline edit, download tabs, job UX, learning UX
+- **Spec vs code notes: `docs/thumbnails/implementation_gap_notes.md`** — scoring heuristics, background-extension stub, explicit_pref scope, operational limits
 
 ---
 
@@ -480,6 +488,8 @@ Acceptance criteria:
 
 ## Phase 5 — Selection UI + Learning Loop + Regenerate/Edit (Weeks 7–8)
 
+**Full execution plan (tasks, milestones, architecture invariants, checklist):** [`docs/thumbnails/phase5_selection_ui_execution_plan.md`](phase5_selection_ui_execution_plan.md)
+
 ### 5.1 Implement selection UI exactly as doc
 Tasks:
 1. Display 4 variants in a 2×2 grid:
@@ -536,6 +546,8 @@ Acceptance criteria:
 ---
 
 ## Phase 6 — Later phases (Weeks 9–10): cold start picker + explicit prefs + rescrape + oscillation + debug history
+
+**Detailed build plan (inventory vs code, Phase 7 release wave, testing matrix):** [`phase6_phase7_complete_build_plan.md`](phase6_phase7_complete_build_plan.md)
 
 ### 6.1 Cold start onboarding selector (3-scenario handling)
 Tasks:

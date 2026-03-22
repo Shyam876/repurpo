@@ -5,6 +5,13 @@ import { jobsQueue, redisHostForLog, JOB_NAME_THUMBNAIL_GENERATE } from "@/lib/q
 
 export const runtime = "nodejs";
 
+/** Doc: 1 initial generation + max 3 regenerates per video. */
+const MAX_COMPLETED_THUMBNAIL_JOBS_PER_VIDEO = 4;
+
+/** Mitigate queue spam when jobs keep failing (cost + ops). */
+const MAX_FAILED_THUMBNAIL_JOBS_PER_VIDEO_PER_DAY = 5;
+const FAILED_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export async function POST(req: NextRequest) {
   const sessionOr401 = await requireAuth();
   if (sessionOr401 instanceof Response) return sessionOr401;
@@ -42,6 +49,60 @@ export async function POST(req: NextRequest) {
   if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
   if (!project.sourceStorageKey) {
     return NextResponse.json({ error: "Project has no uploaded source video" }, { status: 400 });
+  }
+
+  const failedRecent = await prisma.thumbnailGenerationJob.count({
+    where: {
+      projectId: project.id,
+      userId,
+      status: "failed",
+      createdAt: { gte: new Date(Date.now() - FAILED_WINDOW_MS) },
+    },
+  });
+  if (failedRecent >= MAX_FAILED_THUMBNAIL_JOBS_PER_VIDEO_PER_DAY) {
+    return NextResponse.json(
+      {
+        error:
+          "Too many failed thumbnail generations for this video in the last 24 hours. Resolve the error shown on the last job (e.g. missing transcript) or try again later.",
+        code: "FAILED_ATTEMPT_LIMIT",
+      },
+      { status: 429 }
+    );
+  }
+
+  const completedCount = await prisma.thumbnailGenerationJob.count({
+    where: { projectId: project.id, userId, status: "complete" },
+  });
+  if (completedCount >= MAX_COMPLETED_THUMBNAIL_JOBS_PER_VIDEO) {
+    return NextResponse.json(
+      {
+        error:
+          "Maximum thumbnail generations for this video (1 initial + 3 regenerates). Try editing text on a variant instead.",
+        code: "REGENERATE_LIMIT",
+      },
+      { status: 429 }
+    );
+  }
+
+  const inFlight = await prisma.thumbnailGenerationJob.findFirst({
+    where: {
+      projectId: project.id,
+      userId,
+      status: { notIn: ["complete", "failed"] },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+  if (inFlight) {
+    return NextResponse.json(
+      {
+        error: "A thumbnail generation job is already in progress for this video.",
+        code: "JOB_IN_PROGRESS",
+        job_id: inFlight.id,
+        jobId: inFlight.id,
+      },
+      { status: 409 }
+    );
   }
 
   const thumbnailJob = await prisma.thumbnailGenerationJob.create({
